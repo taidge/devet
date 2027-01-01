@@ -688,6 +688,18 @@ pub fn index_text(root: &Path, absolute_path: &Path) -> Result<String, String> {
 }
 
 fn parse_status(root: &Path, data: &str) -> Result<Status, String> {
+    let mut status = parse_porcelain_v2(root, data)?;
+    status.operation = integration::active(root);
+    if status.operation == Some(integration::Kind::Rebase) {
+        status.rebase = integration::progress(root);
+    }
+    Ok(status)
+}
+
+/// Parse `git status --porcelain=v2 --branch -z` without accessing a local checkout.
+/// The root identifies this snapshot only. Remote hosts must inspect their own
+/// operation state (merge, rebase, etc.) before permitting a commit.
+pub fn parse_porcelain_v2(root: &Path, data: &str) -> Result<Status, String> {
     let repository: Arc<Path> = Arc::from(root);
     let mut branch = String::new();
     let mut head = String::new();
@@ -774,15 +786,9 @@ fn parse_status(root: &Path, data: &str) -> Result<Status, String> {
         branch = format!("Detached · {}", head.chars().take(8).collect::<String>());
     }
     changes.sort_by_key(|change| change.group);
-    let operation = integration::active(root);
-    let rebase = if operation == Some(integration::Kind::Rebase) {
-        integration::progress(root)
-    } else {
-        None
-    };
     Ok(Status {
-        operation,
-        rebase,
+        operation: None,
+        rebase: None,
         root: root.into(),
         branch,
         head,
@@ -1062,6 +1068,19 @@ mod tests {
                 .contains("Index changed")
         );
         assert_eq!(status(root).unwrap().head, "(initial)");
+    }
+
+    #[test]
+    fn remote_status_never_inherits_local_operation_state() {
+        let dir = fixture();
+        fs::write(dir.path().join(".git/MERGE_HEAD"), "a".repeat(40)).unwrap();
+        let data = "# branch.head feature\0? hello world\0";
+        let snapshot = parse_porcelain_v2(dir.path(), data).unwrap();
+        assert_eq!(snapshot.branch, "feature");
+        assert_eq!(snapshot.changes[0].path, Path::new("hello world"));
+        assert!(snapshot.operation.is_none());
+        assert!(parse_status(dir.path(), data).unwrap().operation.is_some());
+        assert!(parse_porcelain_v2(dir.path(), "? ../outside\0").is_err());
     }
 
     #[test]
