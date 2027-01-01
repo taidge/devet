@@ -8,14 +8,8 @@ use std::{
     time::SystemTime,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Kind {
-    File,
-    Folder,
-    Move,
-    Copy,
-    Trash,
-}
+use devet_explorer::validate_name;
+pub use devet_explorer::{Kind, destination};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Stamp {
@@ -62,44 +56,6 @@ fn present(path: &Path) -> Result<bool, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("{} · {e}", path.display())),
     }
-}
-
-fn validate_name(part: &str) -> Result<(), String> {
-    if part.is_empty()
-        || part.ends_with(['.', ' '])
-        || part
-            .chars()
-            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
-    {
-        return Err(format!("Invalid name · {part}"));
-    }
-    let lower = part.to_ascii_lowercase();
-    if super::excluded(lower.as_ref()) {
-        return Err(format!("Excluded path · {part}"));
-    }
-    let stem = lower.split('.').next().unwrap().trim_end();
-    if matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
-        || ["com", "lpt"].iter().any(|p| {
-            stem.strip_prefix(p).is_some_and(|n| {
-                matches!(
-                    n,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        })
-    {
-        return Err(format!("Reserved name · {part}"));
-    }
-    Ok(())
-}
-
-pub fn destination(root: &Path, name: &str) -> Result<PathBuf, String> {
-    let mut path = root.to_owned();
-    for part in name.split(['/', '\\']) {
-        validate_name(part)?;
-        path.push(part);
-    }
-    Ok(path)
 }
 
 /// Validate a workspace resource for a read or a prospective write. The

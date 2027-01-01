@@ -1,6 +1,7 @@
 //! Explorer commands, independent of symbol rename and unsaved buffer creation.
 use super::*;
 use workspace::ops::{Kind, Operation};
+use workspace::relocated;
 
 #[path = "explorer_drop.rs"]
 mod drop_files;
@@ -124,13 +125,6 @@ const MENU: &[(&str, &str, &str)] = &[
     ("explorer.redo", "Redo File Operation", "forward"),
 ];
 
-fn relocated(path: &Path, from: &Path, to: &Path) -> PathBuf {
-    match path.strip_prefix(from) {
-        Ok(rel) if rel.as_os_str().is_empty() => to.to_owned(),
-        Ok(rel) => to.join(rel),
-        Err(_) => path.to_owned(),
-    }
-}
 impl App {
     pub(super) fn file_choices(&mut self) -> bool {
         let mode = self.ui.palette.get_untracked();

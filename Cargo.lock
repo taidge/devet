@@ -1026,6 +1026,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "devet-explorer"
+version = "0.1.0"
+
+[[package]]
 name = "devet-extensions"
 version = "0.1.0"
 dependencies = [
@@ -1043,6 +1047,7 @@ dependencies = [
 name = "devet-files"
 version = "0.1.0"
 dependencies = [
+ "devet-explorer",
  "devet-search-document",
  "dunce",
  "globset",

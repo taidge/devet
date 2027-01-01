@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+devet-explorer.workspace = true
 devet-search-document.workspace = true
 globset.workspace = true
 ignore.workspace = true
