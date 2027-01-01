@@ -1,0 +1,13 @@
+[package]
+name = "devet-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+devet-search-document.workspace = true
+regex.workspace = true
+similar.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true

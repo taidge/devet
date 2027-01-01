@@ -1,0 +1,18 @@
+.dv-hover { display:flex; flex-direction:column; background:var(--dv-editorHoverWidget-background,#20252f); border:1px solid var(--dv-editorHoverWidget-border,#47556c); border-radius:6px; overflow:hidden; }
+.dv-hover-header { display:flex; flex-direction:row; align-items:center; min-width:0; height:27px; flex-shrink:0; padding:0 11px; font-size:12px; line-height:26px; color:var(--dv-editorHoverWidget-foreground,#abc3e7); white-space:nowrap; overflow:hidden; background:var(--dv-editorHoverWidget-statusBarBackground,#252e3c); border-bottom:1px solid var(--dv-editorHoverWidget-border,#333e50); }
+.dv-hover-body { display:block; flex:1; min-height:0; min-width:0; padding:6px 10px; overflow:auto; }
+.dv-hover-row { display:block; height:20px; font:14px Consolas,monospace; line-height:20px; color:var(--dv-editorHoverWidget-foreground,#c9d2e3); white-space:pre; }
+.dv-hover-row.hover-error {color:var(--dv-editorError-foreground,#ffa1ac);}
+.dv-hover-row.hover-warn {color:var(--dv-editorWarning-foreground,#ffcf92);}
+.dv-hover-row.hover-code {color:var(--dv-textPreformat-foreground,#97cef6);}
+.dv-signature {display:flex;flex-direction:row;align-items:center;height:20px;min-width:100%;white-space:pre;}
+.dv-sig-part {flex-shrink:0;height:20px;font:14px Consolas,monospace;line-height:20px;white-space:pre;color:var(--dv-editorHoverWidget-foreground,#c9d2e3);}
+.dv-sig-part.parameter {font-weight:700;color:var(--dv-editorHoverWidget-highlightForeground,#75beff);}
+.dv-sig-controls {display:flex;flex-direction:row;align-items:center;flex-shrink:0;gap:2px;}
+.dv-sig-cycle {width:22px;height:22px;flex-shrink:0;padding:0;border-radius:4px;background:transparent;font:15px "Segoe UI Symbol",sans-serif;color:var(--dv-editorHoverWidget-foreground,#c9d2e3);}
+.dv-sig-cycle:hover,.dv-sig-cycle:focus-visible {background:var(--dv-toolbar-hoverBackground,#394960);}
+.dv-sig-cycle:active {background:var(--dv-toolbar-activeBackground,#425978);}
+
+.dv-hover-title { display:block; flex:1; min-width:0; white-space:nowrap; overflow:hidden; }
+.dv-hover-problem { display:flex; flex-shrink:0; height:22px; padding:0 5px; background:transparent; border-radius:3px; color:var(--dv-textLink-foreground,#83bcff); font-size:12px; }
+.dv-hover-problem:hover,.dv-hover-problem:focus { background:var(--dv-toolbar-hoverBackground,#394960); }

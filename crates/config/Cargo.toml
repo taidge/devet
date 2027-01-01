@@ -1,0 +1,15 @@
+[package]
+name = "devet-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+roxmltree.workspace = true
+semver.workspace = true
+dunce.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

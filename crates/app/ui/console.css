@@ -1,0 +1,68 @@
+/* Hidden while a sibling panel is active. Inputs remain mounted. */
+.console-host {display:none;}
+.bottom-panel.console .console-host {display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; overflow:hidden; background:var(--dv-panel-background,#171b22);}
+.dc-toolbar,.dc-search,.dc-status,.dc-actions,.dc-line,.dc-prompt {display:flex; flex-direction:row; align-items:center; min-width:0;}
+.dc-toolbar {flex-shrink:0; flex-wrap:wrap; padding:4px 9px; gap:4px 9px; border-bottom:1px solid var(--dv-panelSection-border,#2e3747); background:var(--dv-panelSectionHeader-background,#1d232e);}
+.dc-search {flex:1 1 370px; gap:4px;}
+.dc-actions {flex-shrink:0; gap:2px;}
+.dc-status {flex:1 1 350px; gap:5px;}
+.dc-search .field,.dc-prompt .field,.dc-filterbar .field {flex:1; height:26px; padding:2px 7px; font-size:13px;}
+.dc-filterbar {display:flex;flex-direction:row;align-items:center;gap:5px;flex-shrink:0;min-width:0;height:33px;padding:0 9px;background:var(--dv-panelSectionHeader-background,#1b222d);border-bottom:1px solid var(--dv-panelSection-border,#354155);}
+.dc-filterbar .dc-btn,.dc-search .dc-btn {padding:0 4px;}
+.dc-filterbar .dc-btn.dc-icon,.dc-search .dc-btn.dc-icon {padding:0;}
+.dc-btn,.dc-eval,.dc-copy,.dc-source {height:23px; padding:0 6px; border-radius:4px; font-size:12px; color:var(--dv-button-secondaryForeground,#b1c2dc);}
+.dc-btn.active {color:var(--dv-inputOption-activeForeground,#d7e8ff); background:var(--dv-inputOption-activeBackground,#304a72);}
+.dc-btn.dc-category {width:68px; border:1px solid var(--dv-inputOption-activeBorder,#39475b);}
+.dc-btn.dc-page {width:22px; font-size:18px;}
+.dc-btn.dc-icon,.dc-copy {width:23px; padding:0; font:12px "Segoe MDL2 Assets","Segoe UI Symbol",sans-serif;}
+.dc-btn:hover,.dc-copy:hover,.dc-source:hover,.dc-eval:hover {background:var(--dv-toolbar-hoverBackground,#385173); color:var(--dv-list-hoverForeground,#f0f6ff);}
+.dc-btn:disabled,.dc-eval:disabled {background:transparent; color:var(--dv-disabledForeground,#68788e);}
+.dc-message {flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:12px; color:var(--dv-descriptionForeground,#a4b6d2);}
+.dc-message.dc-invalid {color:var(--dv-errorForeground,#ff9b9d);}
+.dc-prompt {flex-shrink:0; height:34px; padding:0 9px; gap:7px; background:var(--dv-panelSectionHeader-background,#1c2230); border-top:1px solid var(--dv-panelSection-border,#303a4d);}
+.dc-prompt .field {font:14px Consolas,monospace;}
+.dc-chevron {font:bold 19px Consolas,monospace; color:var(--dv-debugConsoleInputIcon-foreground,#86b4ff);}
+.dc-eval {width:66px; background:var(--dv-button-background,#315582); color:var(--dv-button-foreground,#edf4ff);}
+.dc-suggest {width:58px; border:1px solid var(--dv-button-border,#41536c); color:var(--dv-button-secondaryForeground,#c3d6f2);}
+
+/* Keep the available output height, including when the toolbar wraps. */
+.dc-stage {display:flex; flex-direction:column; position:relative; flex:1; min-height:0; min-width:0;}
+.dc-completions {position:absolute; bottom:0; left:5%; width:90%; max-width:430px; max-height:100%; display:flex; flex-direction:column; min-height:0; overflow:hidden; border:1px solid var(--dv-editorSuggestWidget-border,#485875); border-radius:6px; padding:1px; background:var(--dv-editorSuggestWidget-background,#202734);}
+.dc-choice {width:100%; height:22px; min-height:0; min-width:0; flex-shrink:1; justify-content:flex-start; gap:7px; padding:0 7px; border-left:2px solid transparent; border-radius:3px; overflow:hidden;}
+.dc-choice:hover {background:var(--dv-list-hoverBackground,#2a3a50);}
+.dc-choice.selected {background:var(--dv-editorSuggestWidget-selectedBackground,#334e74); border-left-color:var(--dv-focusBorder,#94c3ff);}
+.dc-choice.selected:hover {background:var(--dv-editorSuggestWidget-selectedBackground,#3d5a81);}
+.dc-origin {width:56px; flex-shrink:0; text-align:left; color:var(--dv-editorSuggestWidget-focusHighlightForeground,#93c6ff); font-size:11px;}
+.dc-origin.history {color:var(--dv-debugTokenExpression-string,#97d5bc);}
+.dc-symbol,.dc-description {min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left;}
+.dc-symbol {flex:1; font:13px Consolas,monospace; color:var(--dv-editorSuggestWidget-foreground,#e5eefc);}
+.dc-description {max-width:38%; font-size:11px; color:var(--dv-descriptionForeground,#a9bad3);}
+.dc-choice.selected .dc-description {color:var(--dv-editorSuggestWidget-selectedForeground,#d1e0f8);}
+
+/* The navigator uses a 22px pitch. Preserve spaces and scroll long lines. */
+.dc-list {display:block; flex:1; min-width:0; min-height:0; overflow:auto;}
+.dc-line {height:22px; padding:0 7px; border-left:2px solid transparent; color:var(--dv-foreground,#d1daea);}
+.dc-line:hover {background:var(--dv-list-hoverBackground,#232e3e);}
+.dc-line.current {background:var(--dv-list-inactiveSelectionBackground,#26364d); border-left-color:var(--dv-focusBorder,#80aff9);}
+.dc-copy {width:20px; height:20px; color:var(--dv-disabledForeground,#7588a5);}
+.dc-tag,.dc-repeat,.dc-run {flex-shrink:0; white-space:pre;}
+.dc-tag {width:29px; text-align:center; font:11px Consolas,monospace; color:var(--dv-descriptionForeground,#93aaca);}
+.dc-repeat {font:12px Consolas,monospace; margin-right:4px; padding:0 4px; background:var(--dv-badge-background,#36465f); color:var(--dv-badge-foreground,#cde3ff); border-radius:7px;}
+.dc-source {justify-content:flex-start; width:108px; height:20px; margin-right:4px; padding:0 3px; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--dv-debugConsole-sourceForeground,#9dbff3);}
+.dc-source-file {min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;}
+.dc-source-line {flex-shrink:0;font:12px Consolas,monospace;}
+.dc-run {font:14px Consolas,monospace; line-height:22px;}
+.dc-run.dc-italic {font-style:italic;}
+.dc-run.dc-strike {text-decoration-line:line-through;}
+.dc-run.dc-underline {text-decoration-line:underline;}
+.dc-run.dc-underline.dc-strike {text-decoration-line:underline line-through;}
+.dc-run.dc-underline-color {height:20px;line-height:20px;border-bottom:1px solid;}
+.dc-run.dc-source-run {font:12px Consolas,monospace;line-height:20px;color:var(--dv-debugConsole-sourceForeground,#a7caff);pointer-events:none;}
+.dc-source .dc-source-file,.dc-source .dc-source-line {pointer-events:none;}
+.dc-log {color:var(--dv-debugConsole-infoForeground,#aebfd7);}
+.dc-err,.dc-error,.dc-err .dc-tag,.dc-error .dc-tag {color:var(--dv-debugConsole-errorForeground,#ffa39c);}
+.dc-important,.dc-important .dc-tag {color:var(--dv-debugConsole-warningForeground,#ffce83);}
+.dc-input,.dc-input .dc-tag {color:var(--dv-debugConsoleInput-foreground,#a9ccff);}
+.dc-result,.dc-result .dc-tag {color:var(--dv-debugTokenExpression-value,#9ddfc6);}
+.dc-run.dc-match {background:var(--dv-editor-findMatchHighlightBackground,#57462f); color:var(--dv-editor-foreground,#ffe8a6);}
+.dc-run.dc-current {background:var(--dv-editor-findMatchBackground,#efbd69); color:var(--dv-editor-foreground,#241b11);}

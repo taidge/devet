@@ -1,0 +1,45 @@
+/* The dialog overlays both editors. Only the process rows scroll. */
+.proc-backdrop {position:absolute; top:0; left:0; width:100%; height:100%; display:flex; justify-content:center; align-items:center; background:var(--dv-widget-shadow,rgba(7,10,16,0.62));}
+.proc-dialog {display:flex; flex-direction:column; width:88%; height:80%; max-width:820px; max-height:590px; min-width:0; overflow:hidden; background:var(--dv-editorWidget-background,#1a1f28); border:1px solid var(--dv-editorWidget-border,#41506a); border-radius:9px;}
+.proc-head,.proc-filter,.proc-tools,.proc-columns,.proc-row,.proc-select,.proc-target {display:flex; flex-direction:row; align-items:center; min-width:0;}
+.proc-head,.proc-filter,.proc-columns,.proc-footer {flex-shrink:0;}
+.proc-head {height:44px; padding:0 10px 0 17px; gap:6px; background:var(--dv-panelSectionHeader-background,#242d3c);}
+.proc-title {font-size:15px; font-weight:600; color:var(--dv-foreground,#e2edff);}
+.proc-count {padding:2px 7px; border-radius:9px; background:var(--dv-badge-background,#344762); color:var(--dv-badge-foreground,#c2dcff); font:12px Consolas,monospace;}
+.proc-busy {font-size:12px; color:var(--dv-descriptionForeground,#9ab6df); min-width:0; overflow:hidden; white-space:nowrap;}
+.proc-icon {width:26px; height:26px; font:13px "Segoe MDL2 Assets","Segoe UI Symbol",sans-serif; color:var(--dv-icon-foreground,#becde6); border-radius:4px;}
+.proc-filter {gap:8px; padding:12px 14px; background:var(--dv-panelSectionHeader-background,#202732);}
+.proc-filter .field {flex:1; min-width:0; font-size:13px;}
+.proc-tools {gap:6px; flex-shrink:0;}
+.proc-option {height:29px; padding:0 10px; font-size:12px; border:1px solid var(--dv-button-border,#394860); border-radius:4px; color:var(--dv-button-secondaryForeground,#c1cde1); background:var(--dv-button-secondaryBackground,#272f3e);}
+.proc-option.own {color:var(--dv-inputOption-activeForeground,#cde4ff); background:var(--dv-inputOption-activeBackground,#2b4261); border-color:var(--dv-inputOption-activeBorder,#54729c);}
+.proc-icon:hover,.proc-option:hover,.proc-twist:hover {background:var(--dv-toolbar-hoverBackground,#354860); color:var(--dv-list-hoverForeground,#eef5ff);}
+.proc-icon:disabled {color:var(--dv-disabledForeground,#667792);}
+.proc-columns {height:27px; padding:0 19px 0 32px; background:var(--dv-panelSectionHeader-background,#252e3d); border-bottom:1px solid var(--dv-panelSection-border,#384456);}
+.proc-list {display:block; flex:1; min-height:0; min-width:0; overflow:auto;}
+.proc-row {height:26px; padding:0 19px 0 9px; border-left:3px solid transparent; overflow:hidden;}
+.proc-row:hover {background:var(--dv-list-hoverBackground,#252e3e);}
+.proc-row.selected {background:var(--dv-list-activeSelectionBackground,#293f60); border-left-color:var(--dv-focusBorder,#85b4ff);}
+.proc-indent,.proc-leaf,.proc-twist {flex-shrink:0;}
+.proc-leaf,.proc-twist {width:20px; height:20px;}
+.proc-twist {font:11px "Segoe MDL2 Assets","Segoe UI Symbol",sans-serif; color:var(--dv-icon-foreground,#99b2d8); border-radius:4px;}
+.proc-select {flex:1; height:26px; justify-content:flex-start; overflow:hidden; text-align:left;}
+.proc-select:hover,.proc-select:active {background:transparent;}
+.proc-name,.proc-identity {flex:1; min-width:0; color:var(--dv-editorWidget-foreground,#d3deef); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.proc-pid,.proc-cpu,.proc-memory {font:13px Consolas,monospace; text-align:right; white-space:nowrap; flex-shrink:0;}
+.proc-pid {width:73px; color:var(--dv-descriptionForeground,#93a8c5);}
+.proc-cpu {width:67px; color:var(--dv-charts-green,#94cec6);}
+.proc-memory {width:87px; color:var(--dv-charts-blue,#bbcceb);}
+.proc-row.selected .proc-name,.proc-row.selected .proc-pid {color:var(--dv-list-activeSelectionForeground,#ecf5ff);}
+.proc-cpu.high {color:var(--dv-list-warningForeground,#ffc388);}
+.proc-columns .proc-name,.proc-columns .proc-pid,.proc-columns .proc-cpu,.proc-columns .proc-memory {font:12px "Segoe UI",sans-serif; color:var(--dv-descriptionForeground,#9caec9);}
+.proc-columns .proc-sorted {font-weight:600; color:var(--dv-textLink-foreground,#aacdff);}
+.proc-empty {display:block; padding:25px 12px; font-size:13px; text-align:center; color:var(--dv-descriptionForeground,#9badc6);}
+.proc-more {width:100%; height:29px; color:var(--dv-textLink-foreground,#abcaff); font-size:13px;}
+.proc-footer {display:flex; flex-direction:column; background:var(--dv-panelSectionHeader-background,#202733); border-top:1px solid var(--dv-panelSection-border,#343f52); padding:9px 14px;}
+.proc-target {height:30px; gap:10px;}
+.proc-identity {font-size:13px; color:var(--dv-editorWidget-foreground,#c8d9f3);}
+.proc-attach {height:28px; padding:0 17px; border-radius:4px; font-size:13px; font-weight:600; color:var(--dv-button-foreground,#edf5ff); background:var(--dv-button-background,#365f9a);}
+.proc-attach:hover {background:var(--dv-button-hoverBackground,#4776b6);}
+.proc-attach:disabled {background:var(--dv-button-secondaryBackground,#303b4d); color:var(--dv-disabledForeground,#8293ae);}
+.proc-status {display:block; margin-top:3px; max-height:48px; overflow:auto; font-size:12px; line-height:16px; white-space:pre-wrap; color:var(--dv-descriptionForeground,#a0b1cb);}

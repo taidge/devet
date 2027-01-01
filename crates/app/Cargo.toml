@@ -1,0 +1,61 @@
+[package]
+name = "devet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+devet-icon-render.workspace = true
+base64.workspace = true
+devet-extensions.workspace = true
+notify.workspace = true
+devet-search-document.workspace = true
+devet-config.workspace = true
+devet-editor.workspace = true
+devet-files.workspace = true
+devet-git.workspace = true
+devet-protocol.workspace = true
+devet-processes.workspace = true
+devet-terminal = { workspace = true, features = ["glory-view"] }
+devet-signals.workspace = true
+devet-storage.workspace = true
+devet-tasks.workspace = true
+devet-testing.workspace = true
+similar.workspace = true
+serde_json.workspace = true
+url.workspace = true
+percent-encoding.workspace = true
+glory.workspace = true
+fontique.workspace = true
+skrifa.workspace = true
+sapid.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+arboard.workspace = true
+wingy.workspace = true
+rfd.workspace = true
+regex.workspace = true
+globset.workspace = true
+jiff.workspace = true
+dunce.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Accessibility",
+    "Win32_Graphics_Gdi",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Glory opts out of adapter defaults. Enable the native AT-SPI backend on Linux.
+apace-accesskit-adapter.workspace = true
+
+[dev-dependencies]
+zip.workspace = true
+glory = { workspace = true, features = ["apace-raster"] }
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }

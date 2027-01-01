@@ -1,0 +1,35 @@
+/* Inlay hint browser. The normal tool panel is hidden in this mode. */
+.ih-panel {display:flex; flex-direction:column; height:34%; min-height:154px; min-width:0; flex-shrink:0; border-top:2px solid var(--dv-peekView-border,#6997ed); background:var(--dv-peekViewResult-background,#171d26);}
+.ih-head,.ih-actions {display:flex; flex-direction:row; align-items:center; gap:5px;}
+.ih-head {height:35px; min-width:0; flex-shrink:0; padding:0 7px 0 14px; background:var(--dv-peekViewTitle-background,#232e40); border-bottom:1px solid var(--dv-peekView-border,#354156); overflow:hidden;}
+.ih-heading,.ih-count,.ih-label,.ih-pos {white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;}
+.ih-heading {color:var(--dv-peekViewTitleLabel-foreground,#e0eafb); font-size:13px; font-weight:600;}
+.ih-count {color:var(--dv-peekViewTitleDescription-foreground,#afc2df); font-size:12px; margin:0 3px; flex-shrink:2;}
+.ih-head .tool {width:24px; height:24px; font-size:13px;}
+.ih-button {height:24px; padding:0 9px; border-radius:4px; background:var(--dv-button-secondaryBackground,#2f3e55); color:var(--dv-button-secondaryForeground,#c7dcfd); font-size:12px;}
+.ih-apply {color:var(--dv-button-foreground,#ffffff); background:var(--dv-button-background,#355eaa);}
+.ih-button:hover,.ih-button:focus,.ih-head .tool:focus {background:var(--dv-button-secondaryHoverBackground,#415b80); color:var(--dv-button-secondaryForeground,#ffffff);}
+.ih-apply:hover,.ih-apply:focus {background:var(--dv-button-hoverBackground,#415b80);color:var(--dv-button-foreground,#ffffff);}
+.ih-button:disabled {background:var(--dv-button-secondaryBackground,#293446); color:var(--dv-disabledForeground,#8193ae);}
+.ih-body {display:flex; flex-direction:row; flex:1; min-height:0; min-width:0;}
+.ih-list,.ih-preview {display:block; overflow:auto; min-height:0; min-width:0;}
+.ih-list {width:40%; padding:4px 0; border-right:1px solid var(--dv-widget-border,#384356);}
+.ih-row {display:flex; align-items:center; justify-content:flex-start; gap:7px; width:100%; height:26px; min-width:0; overflow:hidden; border-left:2px solid transparent; padding:0 8px 0 3px;}
+.ih-row:hover {background:var(--dv-list-hoverBackground,#252f3e);}
+.ih-row.active {border-left:2px solid var(--dv-list-focusOutline,#87baff); background:var(--dv-list-activeSelectionBackground,#2f466c);}
+.ih-pos {width:58px; text-align:right; font:12px Consolas,monospace; color:var(--dv-descriptionForeground,#91a5c1);}
+.ih-row.active .ih-pos {color:var(--dv-list-activeSelectionForeground,#bedafe);}
+.ih-kind {width:43px; flex-shrink:0; font-size:11px; color:var(--dv-editorInlayHint-foreground,#c2cff6); background:var(--dv-editorInlayHint-background,#35405b); border-radius:3px; text-align:center; line-height:17px;}
+.ih-type {color:var(--dv-editorInlayHint-typeForeground,#97e1d3); background:var(--dv-editorInlayHint-typeBackground,#22434a);}
+.ih-param {color:var(--dv-editorInlayHint-parameterForeground,#f0cc93); background:var(--dv-editorInlayHint-parameterBackground,#493e32);}
+.ih-label {flex:1; font:13px Consolas,monospace; text-align:left; color:var(--dv-sideBar-foreground,#dae6fa);}
+.ih-row.active .ih-label {color:var(--dv-list-activeSelectionForeground,#dae6fa);}
+.ih-preview {flex:1; padding:9px 13px; background:var(--dv-peekViewEditor-background,#151a23);}
+.ih-title,.ih-description,.ih-status {display:block; white-space:pre-wrap;}
+.ih-title {font: bold 14px Consolas,monospace; color:var(--dv-peekViewTitleLabel-foreground,#d8e6ff);}
+.ih-code {margin-top:6px; padding:5px 8px; border-radius:4px; background:var(--dv-textCodeBlock-background,#202a3a); overflow:auto;}
+.ih-source {font:13px Consolas,monospace; color:var(--dv-textPreformat-foreground,#bcd5fa); white-space:pre;}
+.ih-status,.ih-description {margin-top:6px; font-size:12px; line-height:17px;}
+.ih-status {color:var(--dv-descriptionForeground,#9ab5d9);}
+.ih-status.busy {color:var(--dv-list-warningForeground,#edc587);}
+.ih-description {color:var(--dv-editorWidget-foreground,#d0d8e5); font-size:13px; line-height:19px;}

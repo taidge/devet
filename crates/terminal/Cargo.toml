@@ -1,0 +1,28 @@
+[package]
+name = "devet-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+glory-view = ["glitty-core/glory-view"]
+
+[dependencies]
+devet-config.workspace = true
+regex.workspace = true
+url.workspace = true
+glitty-core = { workspace = true, features = ["pty-portable"] }
+dunce.workspace = true
+devet-processes.workspace = true
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Registry"] }

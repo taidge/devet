@@ -1,0 +1,31 @@
+/* Keep the expression and actions fixed while an expanded tree scrolls. */
+.dv-value-card {display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--dv-editorHoverWidget-border,#53617a); border-radius:6px; background:var(--dv-editorHoverWidget-background,#1e2430);}
+.dv-value-content {display:flex; flex-direction:column; flex:1; min-width:0; min-height:0;}
+.dv-value-heading {display:flex; align-items:center; height:32px; padding:0 5px 0 10px; gap:4px; flex-shrink:0; background:var(--dv-editorHoverWidget-statusBarBackground,#283347); border-bottom:1px solid var(--dv-editorHoverWidget-border,#39475d);}
+.dv-value-expression {flex:1; min-width:0; font:bold 13px Consolas,monospace; color:var(--dv-debugTokenExpression-name,#d5e6ff); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.dv-value-watch,.dv-value-close,.dv-value-toggle {height:22px; flex-shrink:0; border-radius:4px; color:var(--dv-button-secondaryForeground,#bcd5ff);}
+.dv-value-watch {font-size:12px; padding:0 6px; background:var(--dv-button-secondaryBackground,#334969);}
+.dv-value-close {width:22px; font-size:17px;}
+.dv-value-watch:hover,.dv-value-close:hover,.dv-value-toggle:hover {color:var(--dv-list-hoverForeground,#fff); background:var(--dv-button-secondaryHoverBackground,#405d82);}
+.dv-value-watch:disabled {color:var(--dv-disabledForeground,#8294ad); background:var(--dv-button-secondaryBackground,#2c3a50);}
+.dv-value-list {display:block; flex:1; overflow:auto; min-height:0; min-width:0; padding:3px 0;}
+.dv-value-info,.dv-value-error {display:block; margin:0 10px; font-size:12px; line-height:22px; white-space:pre-wrap; color:var(--dv-descriptionForeground,#9cb7e1);}
+.dv-value-error {color:var(--dv-debugTokenExpression-error,#f1ae99);}
+.dv-value-row {display:flex; flex-direction:row; align-items:flex-start; min-height:24px;}
+.dv-value-row:hover {background:var(--dv-list-hoverBackground,#283448);}
+.dv-value-wrap {display:block; min-width:0; width:100%; overflow-x:auto;}
+.dv-value-page,.dv-value-solve {height:24px; padding:0 8px; font:12px "Segoe UI",sans-serif; color:var(--dv-button-secondaryForeground,#bdd8ff); background:var(--dv-button-secondaryBackground,#27364e); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.dv-value-page {width:100%;}
+.dv-value-solve {flex-shrink:0; margin-right:6px; border-radius:4px;}
+.dv-value-page.retry {background:var(--dv-inputValidation-errorBackground,#38272e); color:var(--dv-debugTokenExpression-error,#ffb1b4);}
+.dv-value-page:hover,.dv-value-solve:hover {background:var(--dv-button-secondaryHoverBackground,#405d82); color:var(--dv-list-hoverForeground,#fff);}
+.dv-value-toggle,.dv-value-space {width:19px; flex-shrink:0;}
+.dv-value-toggle {font:10px "Segoe UI Symbol",sans-serif;}
+.dv-value-name,.dv-value-equal,.dv-value-data,.dv-value-type {font:13px Consolas,monospace; line-height:24px; white-space:pre; flex-shrink:0;}
+.dv-value-name {color:var(--dv-debugTokenExpression-name,#a7cfff);}
+.dv-value-equal {color:var(--dv-descriptionForeground,#8294ac);}
+.dv-value-data {color:var(--dv-debugTokenExpression-value,#f2d29d);}
+.dv-value-row.root .dv-value-data {color:var(--dv-debugTokenExpression-value,#ffe1a9);}
+.dv-value-type {margin-left:10px; color:var(--dv-debugTokenExpression-type,#8dcebd);}
+.dv-value-inline {display:flex; align-items:center; height:24px; overflow:hidden;}
+.dv-value-chip {min-width:0; font:13px Consolas,monospace; line-height:18px; white-space:pre; color:var(--dv-list-warningForeground,#edce94); background:var(--dv-inputValidation-warningBackground,#383128); border-radius:3px;}

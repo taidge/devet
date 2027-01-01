@@ -1,0 +1,19 @@
+/* Reuse the panel toolbar's exact height. Resizing a live PTY for every
+   find would let the shell redraw the input under a different prompt row. */
+.terminal .panel-tabs.finding {display:none;}
+.terminal .term-find-label {font-size:13px;height:34px;line-height:34px;color:var(--dv-panelTitle-activeForeground,#dbe6fc);border-bottom:2px solid var(--dv-panelTitle-activeBorder,#90b4ff);white-space:nowrap;}
+.term-find { display:none; }
+.terminal .term-find.open { display:flex; flex-direction:row; align-items:center; justify-content:flex-end; flex-shrink:0; height:35px; min-width:0; padding:0 7px 0 16px; gap:6px; background:var(--dv-editorWidget-background,#1c2028); border-bottom:1px solid var(--dv-editorWidget-border,#2c3440); overflow:hidden; }
+.terminal .term-find-keys { font:12px "Segoe UI",sans-serif; color:var(--dv-descriptionForeground,#98a8bf); margin-right:6px; min-width:0; flex-shrink:3; white-space:nowrap; overflow:hidden; }
+.terminal .term-find-input { display:flex; width:245px; min-width:60px; flex-shrink:1; }
+.terminal .term-find-input .field { width:100%; height:27px; padding:3px 8px; font-size:13px; }
+.terminal .term-find-input.invalid .field { border-color:var(--dv-inputValidation-errorBorder,#ea8b8b); }
+.terminal .term-find .match-options { gap:2px; }
+.terminal .term-find .match-opt { width:26px; height:25px; font-size:13px; }
+.terminal .term-find-status { display:flex; min-width:0; max-width:95px; flex-shrink:1; align-items:center; white-space:nowrap; overflow:hidden; }
+.terminal .term-find-count { font:12px "Segoe UI",sans-serif; color:var(--dv-descriptionForeground,#c1cee1); }
+.terminal .term-find-error,.terminal .term-find-status.invalid .term-find-count { display:none; }
+.terminal .term-find-status.invalid { max-width:245px; }
+.terminal .term-find-status.invalid .term-find-error { display:block; min-width:0; font:12px "Segoe UI",sans-serif; color:var(--dv-inputValidation-errorForeground,#ffa6a6); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.terminal .term-find-actions { display:flex; flex-direction:row; align-items:center; flex-shrink:0; }
+.terminal .term-find-actions .tool { width:25px; height:25px; font-size:13px; }

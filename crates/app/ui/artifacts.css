@@ -1,0 +1,40 @@
+/* Repository selection stays mounted above the working copy or ref browser. */
+.scm-pane .heading {min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.scm-pane .history-toggle,.scm-pane .history-return {padding:0 5px;}
+.refs-toggle,.refs-mode .refs-return {height:25px; padding:0 5px; color:var(--dv-textLink-foreground,#a6c5f8); font-size:12px; border-radius:4px;}
+.refs-return,.refs-panel,.refs-mode .refs-toggle,.refs-mode .history-toggle,.refs-mode .scm-actions,.refs-mode .scm-commit,.refs-mode .changes-pane,.refs-mode .scm-summary,.refs-mode .field {display:none;}
+.refs-mode .refs-return {display:flex;}
+.refs-mode .refs-panel {display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; overflow:hidden;}
+.refs-search {display:flex; flex-direction:row; align-items:center; gap:3px; padding:0 8px 8px 11px; flex-shrink:0;}
+.refs-mode .refs-search .field {display:flex; flex:1; width:0; margin:0; font-size:12px;}
+.refs-tool {width:25px; height:26px; border-radius:4px; font:16px "Segoe UI Symbol",sans-serif; color:var(--dv-button-secondaryForeground,#aec7ea);}
+.refs-message {display:block; margin:3px 12px 8px; max-height:68px; overflow:auto; font-size:12px; line-height:17px; color:var(--dv-descriptionForeground,#bac9e1);}
+.refs-list {display:block; flex:1; min-height:0; min-width:0; overflow:auto;}
+.refs-selection {display:block; flex-shrink:0; max-height:90px; overflow:auto; padding:8px 12px; border-top:1px solid var(--dv-sideBar-border,#303744); background:var(--dv-sideBar-background,#1c212a);}
+.refs-selection-body {display:block; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--dv-descriptionForeground,#bac9e1); font-size:12px; line-height:17px;}
+
+/* Row height and paging controls share the same pitch as ArtifactUi::scroll. */
+.refs-row,.refs-group {display:flex; flex-direction:row; align-items:center; min-width:0; overflow:hidden;}
+.refs-row {height:36px; gap:4px; padding:0 7px 0 4px; border-left:3px solid transparent;}
+.refs-root {background:var(--dv-sideBarSectionHeader-background,#242b37);}
+.refs-row:hover {background:var(--dv-list-hoverBackground,#2a3341);}
+.refs-row.selected {border-left-color:var(--dv-focusBorder,#88b2fe); background:var(--dv-list-activeSelectionBackground,#293c58);}
+.refs-indent,.refs-count,.refs-icon {flex-shrink:0;}
+.refs-group,.refs-leaf {flex:1; height:100%; min-width:0; overflow:hidden; text-align:left;}
+.refs-row .refs-group:hover,.refs-row .refs-leaf:hover {background:transparent;}
+.refs-group {gap:4px; justify-content:flex-start;}
+.refs-title,.refs-detail {display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;}
+.refs-title {font-size:13px; color:var(--dv-sideBar-foreground,#d8e1f2); line-height:17px;}
+.refs-group .refs-title {flex:1; font-weight:600;}
+.refs-count {font:11px Consolas,monospace; color:var(--dv-badge-foreground,#c1d6f8); background:var(--dv-badge-background,#37465d); border-radius:8px; padding:1px 6px;}
+.refs-icon {font:14px "Segoe UI Symbol",sans-serif; width:14px; text-align:center; color:var(--dv-scmGraph-historyItemRefColor,#abbeea);}
+.refs-icon.remote {color:var(--dv-scmGraph-historyItemRemoteRefColor,#a5cddd);}
+.refs-icon.tag {color:var(--dv-scmGraph-historyItemBaseRefColor,#e6c18a);}
+.refs-leaf {flex-direction:column; justify-content:center; align-items:stretch;}
+.refs-detail {font-size:11px; line-height:14px; color:var(--dv-descriptionForeground,#9cacc5);}
+.refs-row.current .refs-title,.refs-row.current .refs-icon {color:var(--dv-gitDecoration-addedResourceForeground,#8ae0bd); font-weight:600;}
+.refs-row.selected .refs-detail {color:var(--dv-list-activeSelectionForeground,#bed0ed);}
+.refs-page,.refs-switch {border-radius:4px; color:var(--dv-textLink-foreground,#abcaff); font-size:12px;}
+.refs-page {flex:1; height:28px;}
+.refs-switch {width:45px; height:23px; background:var(--dv-button-secondaryBackground,#2c3950); font-size:11px;}
+.refs-switch:hover,.refs-tool:hover,.refs-page:hover {background:var(--dv-button-secondaryHoverBackground,#394e6c); color:var(--dv-button-secondaryForeground,#eef5ff);}

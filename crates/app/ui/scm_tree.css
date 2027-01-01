@@ -1,0 +1,31 @@
+/* Keep commands fixed while only the changes themselves scroll. */
+.changes-pane {display:flex; flex:1; min-height:0; min-width:0; flex-direction:column; overflow:hidden;}
+.history-mode .changes-pane {display:none;}
+.changes-bar,.changes-row,.changes-main {display:flex; flex-direction:row; align-items:center; min-width:0; overflow:hidden;}
+.changes-bar {height:30px; flex-shrink:0; padding:0 8px; gap:2px; border-top:1px solid var(--dv-sideBarSectionHeader-border,#303744); background:var(--dv-sideBar-background,#1c212a);}
+.changes-option,.changes-icon,.changes-all {height:22px; border-radius:4px; color:var(--dv-button-secondaryForeground,#abbedc); font-size:12px;}
+.changes-mode {width:35px;}
+.changes-sort {width:43px;}
+.changes-compact {width:57px;}
+.changes-icon {width:23px; font:16px "Segoe UI Symbol",sans-serif;}
+.changes-mode,.changes-compact.on {background:var(--dv-inputOption-activeBackground,#2d4363); color:var(--dv-inputOption-activeForeground,#d2e6ff);}
+.changes-option:hover,.changes-icon:hover,.changes-all:hover {background:var(--dv-toolbar-hoverBackground,#36475e); color:var(--dv-list-hoverForeground,#eef6ff);}
+.changes-option:disabled,.changes-icon:disabled {background:transparent; color:var(--dv-disabledForeground,#647086);}
+.changes-pane .scm-list {display:block; min-width:0; overflow:auto;}
+
+/* One 28px step for headings, entries and pagers, including collapsed groups. */
+.changes-row {height:28px; padding:0 6px 0 8px;}
+.changes-main {height:100%; flex:1; gap:5px; justify-content:flex-start; text-align:left;}
+.changes-heading {padding-right:8px; background:var(--dv-sideBarSectionHeader-background,#252c37);}
+.changes-title,.changes-name,.changes-parent {font-size:13px; color:var(--dv-sideBar-foreground,#ced8e8); min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.changes-title {font-weight:600; color:var(--dv-sideBarSectionHeader-foreground,#e1e8f5);}
+.changes-heading .scm-count,.changes-count,.changes-indent,.changes-main .merge-open {flex-shrink:0;}
+.changes-all {width:53px; color:var(--dv-textLink-foreground,#a2c7ff);}
+.changes-row .changes-main:hover {background:transparent;}
+.changes-item:hover,.changes-heading:hover {background:var(--dv-list-hoverBackground,#2a3341);}
+.changes-item.current {padding-left:5px; border-left:3px solid var(--dv-focusBorder,#80aff5); background:var(--dv-list-activeSelectionBackground,#2a3b56);}
+.changes-item.current .changes-name {color:var(--dv-list-activeSelectionForeground,#f0f6ff);}
+.changes-name {flex:1;}
+.changes-parent {max-width:43%; font-size:11px; color:var(--dv-descriptionForeground,#96a5bd);}
+.changes-count {margin-right:4px; font:11px Consolas,monospace; color:var(--dv-descriptionForeground,#9db5d9);}
+.changes-more {flex:1; height:26px; color:var(--dv-textLink-foreground,#a1c5fc); font-size:12px; border-radius:4px;}

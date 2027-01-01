@@ -1,0 +1,12 @@
+.merge-snapshot,.snapshot-open .scm-diff {display:none;}
+.snapshot-open .merge-snapshot {display:flex;flex-direction:column;min-width:0;min-height:0;flex:1;overflow:hidden;background:var(--dv-editor-background,#15181e);}
+.merge-snapshot .snapshot-active {background:var(--dv-list-activeSelectionBackground,#324e78);color:var(--dv-list-activeSelectionForeground,#edf6ff);}
+.merge-snapshot .snapshot-versions {display:flex;flex-direction:row;align-items:center;gap:8px;flex-shrink:0;}
+.merge-snapshot .merge-options .snapshot-versions {gap:6px;}
+.merge-snapshot .merge-path {text-overflow:ellipsis;}
+.merge-snapshot .merge-head .merge-btn {flex-shrink:0;}
+.merge-snapshot .merge-options .field {width:220px;min-width:110px;flex-shrink:1;}
+.merge-snapshot .merge-location,.merge-snapshot .merge-note {flex-shrink:0;}
+.merge-snapshot .snapshot-mark {background:var(--dv-list-inactiveSelectionBackground,#202f44);color:var(--dv-list-inactiveSelectionForeground,#dce9ff);}
+.merge-snapshot .merge-selection {background:var(--dv-editor-findMatchHighlightBackground,#624b28);}
+.merge-snapshot .merge-result-code {cursor:text;}

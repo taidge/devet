@@ -1,0 +1,23 @@
+/* The native top layer flips and shifts relative to the invoked source line. */
+.gutter-menu {
+  display:flex; flex-direction:column; width:248px; max-width:calc(100vw - 16px);
+  max-height:calc(100vh - 16px); overflow-y:auto; overflow-x:hidden;
+  gap:1px; padding:5px; border:1px solid var(--dv-menu-border,#424c5e); border-radius:7px;
+  background:var(--dv-menu-background,#222832); color:var(--dv-menu-foreground,#dce3ef);
+}
+.gutter-caption {height:23px; flex-shrink:0; padding:2px 10px 4px; font-size:12px; font-weight:600; color:var(--dv-descriptionForeground,#9eadc3);}
+.gutter-action {
+  width:100%; height:29px; min-width:0; gap:9px; flex-shrink:0; align-items:center;
+  justify-content:flex-start; padding:0 10px; border-radius:4px; text-align:left;
+  color:var(--dv-menu-foreground,#e2e8f3); font-size:13px;
+}
+.gutter-action .sapid-menu-item-label {text-align:left; text-overflow:ellipsis;}
+.gutter-action:hover,.gutter-action:focus {background:var(--dv-menu-selectionBackground,#304f79); color:var(--dv-menu-selectionForeground,#fff);}
+.gutter-action:active {background:var(--dv-menu-selectionBackground,#3a618e);}
+.gutter-symbol {flex-shrink:0; width:16px; font:14px "Segoe UI Symbol",sans-serif; text-align:center; color:var(--dv-icon-foreground,#abc4e7);}
+.gutter-symbol.glyph {font:13px "Segoe MDL2 Assets","Segoe UI Symbol",sans-serif;}
+.gutter-symbol.point {color:var(--dv-debugIcon-breakpointForeground,#ff8989);}
+.gutter-symbol.count {font:600 15px Consolas,monospace;}
+.gutter-symbol.trigger {color:var(--dv-scmGraph-historyItemRemoteRefColor,#c8b2f5);}
+.gutter-symbol.run {color:var(--dv-debugIcon-startForeground,#74daad);}
+.gutter-menu .sapid-menu-separator {height:1px; flex-shrink:0; margin:4px 6px; background:var(--dv-menu-separatorBackground,#3c4657);}

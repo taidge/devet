@@ -1,0 +1,44 @@
+/* Keep the original SCM widgets mounted so closing the overview restores their state. */
+.scm-working,.overview-mode .ov-panel {display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; overflow:hidden;}
+.overview-mode .scm-working,.ov-panel,.refs-mode .ov-summary,.history-mode .ov-launch {display:none;}
+.ov-summary {display:flex; flex-direction:row; align-items:center; gap:6px; margin:0 13px 8px; flex-shrink:0;}
+.ov-summary .scm-summary {flex:1; min-width:0; margin:0; text-overflow:ellipsis;}
+.ov-launch,.ov-command,.ov-manage {height:24px; border-radius:4px; padding:0 6px; color:var(--dv-button-secondaryForeground,#abcaff); font-size:12px;}
+.ov-launch,.ov-filter .ov-command,.ov-manage {background:var(--dv-button-secondaryBackground,#29384e);}
+.ov-launch:hover,.ov-command:hover,.ov-manage:hover,.ov-page:hover {background:var(--dv-button-secondaryHoverBackground,#394e6c); color:var(--dv-button-secondaryForeground,#f0f5ff);}
+.sidehead.ov-header {padding:0 8px 0 12px; gap:2px;}
+.ov-filter {display:flex; flex-direction:row; align-items:center; gap:4px; padding:0 10px 8px; flex-shrink:0;}
+.scm-pane .ov-filter .field {flex:1; width:0; margin:0; font-size:12px;}
+.ov-message {display:block; max-height:68px; margin:2px 12px 7px; overflow:auto; font-size:12px; line-height:17px; color:var(--dv-descriptionForeground,#c2cde0);}
+.ov-list {display:block; flex:1; min-height:0; min-width:0; overflow:auto;}
+.ov-details {display:block; flex-shrink:0; max-height:84px; overflow:auto; padding:7px 12px; border-top:1px solid var(--dv-sideBar-border,#333b49); background:var(--dv-sideBar-background,#1c212a);}
+.ov-path {display:block; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--dv-descriptionForeground,#b6c6e2); font-size:12px; line-height:17px;}
+
+/* Every row uses the same 36px scroll offset, including page controls. */
+.ov-row,.ov-group-main {display:flex; flex-direction:row; align-items:center; min-width:0; overflow:hidden;}
+.ov-row {height:36px; gap:3px; padding:0 7px 0 4px; border-left:3px solid transparent;}
+.ov-repo {background:var(--dv-sideBarSectionHeader-background,#272f3c); gap:2px; padding:0 3px 0 2px;}
+.ov-repo .ov-count {padding:1px 3px;}
+.ov-group {background:var(--dv-sideBarSectionHeader-background,#212833); padding-left:24px;}
+.ov-file {padding-left:32px;}
+.ov-row:hover {background:var(--dv-list-hoverBackground,#2b3442);}
+.ov-row.focused {background:var(--dv-list-focusBackground,#293e5b); border-left-color:var(--dv-list-focusOutline,#90b6ff);}
+.ov-check,.ov-fold {height:24px; border-radius:4px;}
+.ov-check.glyph {width:20px; font-size:14px; color:var(--dv-textLink-foreground,#9bbff6);}
+.ov-fold.glyph {width:17px; font-size:10px; color:var(--dv-icon-foreground,#a8bcd9);}
+.ov-fold:hover,.ov-check:hover {background:var(--dv-toolbar-hoverBackground,#394e6c);}
+.ov-main,.ov-group-main {flex:1; min-width:0; height:100%; text-align:left; overflow:hidden;}
+.ov-main {flex-direction:column; align-items:stretch; justify-content:center;}
+.ov-row .ov-main:hover,.ov-row .ov-group-main:hover {background:transparent;}
+.ov-title,.ov-detail {display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+.ov-title {font-size:13px; line-height:17px; color:var(--dv-sideBar-foreground,#dae3f4);}
+.ov-detail {font-size:11px; line-height:14px; color:var(--dv-descriptionForeground,#9fb0c9);}
+.ov-repo .ov-title,.ov-group .ov-title {font-weight:600;}
+.ov-group .ov-title {flex:1; font-size:12px;}
+.ov-repo.active .ov-title {color:var(--dv-gitDecoration-addedResourceForeground,#8ae0bd);}
+.ov-repo.muted .ov-title,.ov-repo.muted .ov-check {color:var(--dv-disabledForeground,#9aa9be);}
+.ov-row.focused .ov-detail {color:var(--dv-list-focusForeground,#bbceee);}
+.ov-count {flex-shrink:0; padding:1px 5px; border-radius:8px; font:11px Consolas,monospace; color:var(--dv-badge-foreground,#c8dcfc); background:var(--dv-badge-background,#3a4a63);}
+.ov-manage {width:40px; height:23px; padding:0; font-size:11px;}
+.ov-manage.ov-rebase {width:44px; color:var(--dv-gitDecoration-addedResourceForeground,#a9dccd);}
+.ov-page {flex:1; height:27px; border-radius:4px; color:var(--dv-textLink-foreground,#abcaff); font-size:12px;}

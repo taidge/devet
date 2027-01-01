@@ -1,0 +1,22 @@
+[package]
+name = "devet-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+devet-search-document.workspace = true
+globset.workspace = true
+ignore.workspace = true
+regex.workspace = true
+tempfile.workspace = true
+notify.workspace = true
+trash.workspace = true
+dunce.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))'.dependencies]
+rustix.workspace = true

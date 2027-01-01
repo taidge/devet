@@ -1,0 +1,21 @@
+/* Three separate targets keep selection, expansion and inspection independent. */
+.replace-row,.replace-nav {display:flex;flex-direction:row;align-items:center;flex-shrink:0;width:100%;overflow:hidden;}
+.replace-parent {height:34px;padding:0 6px;background:var(--dv-sideBarSectionHeader-background,#212630);border-top:1px solid var(--dv-sideBarSectionHeader-border,#2b313b);}
+.replace-disclosure {width:22px;height:30px;font:11px "Segoe MDL2 Assets","Segoe UI Symbol",sans-serif;color:var(--dv-icon-foreground,#a8b5c9);}
+.replace-row .check-file {width:17px;height:17px;flex-shrink:0;}
+.replace-row .check-file.mixed {border-color:var(--dv-checkbox-selectBorder,#8cadde);background:var(--dv-checkbox-selectBackground,#304769);color:var(--dv-checkbox-foreground,#bbd4ff);}
+.replace-file-diff,.replace-match-diff,.replace-page {flex:1;min-width:0;overflow:hidden;padding:0 7px;gap:5px;}
+.replace-file-diff,.replace-page {flex-direction:row;justify-content:flex-start;height:31px;font-size:13px;}
+.replace-name,.replace-context,.replace-count {white-space:nowrap;overflow:hidden;min-width:0;text-align:left;}
+.replace-file-diff .replace-name,.replace-page .replace-name {flex:1;}
+.replace-count {font-size:11px;color:var(--dv-descriptionForeground,#a8c6f5);flex-shrink:0;}
+.replace-match {height:41px;padding:0 6px 0 29px;border-left:2px solid transparent;}
+.replace-match.current {border-left-color:var(--dv-list-focusOutline,#89aff3);background:var(--dv-list-inactiveSelectionBackground,#27354b);}
+.replace-match-diff {flex-direction:column;height:40px;gap:1px;align-items:flex-start;justify-content:center;}
+.replace-match-diff .replace-name,.replace-context {width:100%;font:12px Consolas,monospace;}
+.replace-match-diff .replace-name {color:var(--dv-sideBar-foreground,#c4d9fe);}
+.replace-context {color:var(--dv-descriptionForeground,#9ca7b9);}
+.replace-match.current .replace-name {color:var(--dv-list-inactiveSelectionForeground,#c4d9fe);}
+.replace-nav {height:29px;padding:0 6px 0 24px;}
+.replace-page {height:27px;font-size:12px;color:var(--dv-textLink-foreground,#94bcff);}
+.search-pane .summary {font-size:12px;}

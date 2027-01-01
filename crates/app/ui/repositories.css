@@ -1,0 +1,30 @@
+/* The picker shares the 250px SCM sidebar with commit controls and history. */
+.repo-pane {display:flex; flex-direction:column; min-height:30px; margin-bottom:8px; overflow:hidden;}
+.repo-toolbar {display:flex; flex-direction:row; align-items:center; height:30px; flex-shrink:0; padding:0 7px; gap:2px; background:var(--dv-sideBarSectionHeader-background,#232a35);}
+.repo-toggle,.repo-row {display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:6px; min-width:0; overflow:hidden; text-align:left;}
+.repo-toggle {flex:1; height:25px; padding:0 3px; border-radius:4px;}
+.repo-title,.repo-path,.repo-branch {overflow:hidden; white-space:nowrap; text-overflow:ellipsis;}
+.repo-title {flex:1; min-width:0; font-size:12px; font-weight:600; color:var(--dv-sideBarSectionHeader-foreground,#dce6f8);}
+.repo-count {flex-shrink:0; font:11px Consolas,monospace; color:var(--dv-badge-foreground,#c2d9fd); background:var(--dv-badge-background,#364359); border-radius:8px; padding:1px 5px;}
+.repo-count.partial {color:var(--dv-list-warningForeground,#ffd99c); background:var(--dv-inputValidation-warningBackground,#4d3f2e);}
+.repo-chevron {font-size:10px; width:12px; color:var(--dv-icon-foreground,#b4c7e4);}
+.repo-sort,.repo-tool {height:23px; border-radius:4px; flex-shrink:0;}
+.repo-sort {width:37px; font-size:11px; color:var(--dv-textLink-foreground,#9fc2fa); background:var(--dv-button-secondaryBackground,#2a3548);}
+.repo-tool {width:23px; font:13px "Segoe MDL2 Assets","Segoe UI Symbol",sans-serif; color:var(--dv-button-secondaryForeground,#b3c3dd);}
+.repo-tool:disabled {color:var(--dv-disabledForeground,#687890);}
+.repo-sort:hover,.repo-tool:hover,.repo-toggle:hover {background:var(--dv-button-secondaryHoverBackground,#354257); color:var(--dv-button-secondaryForeground,#edf3ff);}
+.repo-single .repo-sort,.repo-body {display:none;}
+.repo-single .repo-chevron {font-size:13px; color:var(--dv-icon-foreground,#9ebef3);}
+.repo-open .repo-body {display:flex; flex-direction:column; min-height:0; overflow:hidden;}
+.repo-list {display:block; min-height:0; overflow:auto;}
+.repo-entry {display:flex; flex-direction:row; align-items:center; flex-shrink:0; height:26px; width:100%; min-width:0; padding-right:7px; gap:2px;}
+.repo-row {height:26px; flex:1; padding:0 4px 0 10px;}
+.repo-terminal {color:var(--dv-textLink-foreground,#95b7ef);}
+.repo-mark {width:13px; font-size:12px; color:var(--dv-icon-foreground,#879bbd);}
+.repo-path {flex:1; min-width:0; font-size:12px; color:var(--dv-sideBar-foreground,#cbd6e9);}
+.repo-branch {min-width:0; max-width:38%; font:12px Consolas,monospace; color:var(--dv-descriptionForeground,#96aac9);}
+.repo-row:hover {background:var(--dv-list-hoverBackground,#282f3d);}
+.repo-selected {padding-left:7px; border-left:3px solid var(--dv-focusBorder,#83b1fc); background:var(--dv-list-activeSelectionBackground,#283750);}
+.repo-selected:hover {background:var(--dv-list-hoverBackground,#314463);}
+.repo-selected .repo-mark,.repo-selected .repo-branch {color:var(--dv-list-activeSelectionForeground,#aacbff);}
+.repo-selected .repo-path {color:var(--dv-list-activeSelectionForeground,#eff5ff);}

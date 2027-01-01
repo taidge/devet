@@ -1,0 +1,13 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Check workspace",
+            "type": "process",
+            "command": "cargo",
+            "args": ["check", "--workspace", "--color", "never"],
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": "$rustc"
+        }
+    ]
+}

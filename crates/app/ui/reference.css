@@ -1,0 +1,53 @@
+/* The parent clips a full-height editor zone. The header and both sashes
+   have the same extents as the native pointer targets in reference_ui. */
+.reference-peek,.rp-interior,.rp-preview,.rp-heading,.rp-tools,.rp-tree {display:flex;flex-direction:column;min-height:0;min-width:0;}
+.reference-peek {overflow:hidden;background:var(--dv-peekViewEditor-background,#151a23);}
+.rp-interior {flex:1;overflow:hidden;}
+.rp-header {display:flex;flex-direction:row;align-items:center;min-width:0;flex-shrink:0;gap:6px;padding:0 6px 0 10px;background:var(--dv-peekViewTitle-background,#232e40);border-top:2px solid var(--dv-peekView-border,#6997ed);}
+.rp-heading {flex:1;justify-content:center;}
+.rp-title,.rp-count,.rp-location,.rp-label,.rp-note {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.rp-title {font-weight:600;font-size:13px;line-height:18px;color:var(--dv-peekViewTitleLabel-foreground,#e0eafb);}
+.rp-count,.rp-location {font-size:12px;line-height:17px;color:var(--dv-peekViewTitleDescription-foreground,#afc2df);}
+.rp-tools {align-items:flex-end;flex-shrink:0;gap:1px;}
+.rp-strip {display:flex;flex-direction:row;align-items:center;gap:1px;flex-shrink:0;}
+.rp-tool {width:24px;height:24px;flex-shrink:0;font:16px "Segoe UI Symbol",sans-serif;border-radius:4px;color:var(--dv-icon-foreground,#c1ccdf);}
+.rp-tool:hover {background:var(--dv-toolbar-hoverBackground,#364154);color:var(--dv-foreground,#eff4ff);}
+.rp-panes {display:flex;flex-direction:row;flex:1;min-height:0;min-width:0;overflow:hidden;}
+.rp-preview {flex-shrink:0;overflow:hidden;background:var(--dv-peekViewEditor-background,#151a23);}
+.rp-location {height:24px;flex-shrink:0;padding:3px 8px;border-bottom:1px solid var(--dv-panelSection-border,#343c4b);}
+.rp-code,.rp-editor,.rp-alert {display:flex;flex-direction:column;position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;}
+.rp-alert {display:block;overflow:auto;}
+.rp-message {display:block;padding:5px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:18px;color:var(--dv-list-warningForeground,#e6ba87);}
+.rp-tree {flex:1;overflow-x:hidden;overflow-y:auto;background:var(--dv-peekViewResult-background,#1c222e);}
+.rp-entry {flex-shrink:0;width:100%;min-width:0;}
+.rp-row {width:100%;height:26px;min-width:0;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:4px;padding:0 6px 0 20px;text-align:left;overflow:hidden;}
+.rp-row.group {padding-left:4px;}
+.rp-arrow {font:15px "Segoe UI Symbol",sans-serif;width:12px;flex-shrink:0;text-align:center;color:var(--dv-icon-foreground,#b9c5d7);}
+.rp-label,.rp-note {font-size:12px;line-height:18px;color:var(--dv-peekViewResult-lineForeground,#afc2df);}
+.rp-row.group .rp-label {font-weight:600;color:var(--dv-peekViewResult-fileForeground,#d3dbe9);}
+.rp-note {max-width:45%;font-size:11px;flex-shrink:2;}
+.rp-row.reference .rp-label {max-width:55%;flex-shrink:0;}
+.rp-row.reference .rp-note {max-width:none;flex:1;}
+.rp-row:hover {background:var(--dv-list-hoverBackground,#303949);}
+.rp-row.selected {background:var(--dv-peekViewResult-selectionBackground,#304669);}
+.rp-row.selected .rp-label,.rp-row.selected .rp-note,.rp-row.selected .rp-arrow {color:var(--dv-peekViewResult-selectionForeground,#edf4ff);}
+.rp-tool:focus-visible,.rp-row:focus-visible,.tree-focus .rp-row.focused,.source-focus .rp-preview {outline:1px solid var(--dv-focusBorder,#91b6ff);outline-offset:-1px;}
+.rp-split,.rp-grip {flex-shrink:0;background:var(--dv-peekView-border,#536988);}
+.rp-split {width:4px;cursor:ew-resize;}
+.rp-grip {width:100%;height:4px;cursor:ns-resize;}
+.rp-split:hover,.rp-split:active,.rp-grip:hover,.rp-grip:active {background:var(--dv-focusBorder,#91b6ff);}
+
+.rp-stacked .rp-header {flex-direction:column;justify-content:center;align-items:stretch;gap:2px;padding:0 4px;}
+.rp-stacked .rp-heading {flex-direction:row;align-items:center;justify-content:space-between;gap:4px;flex:none;}
+.rp-stacked .rp-title,.rp-stacked .rp-count {font-size:12px;}
+.rp-stacked .rp-tools {align-items:center;}
+.rp-stacked .rp-tool {height:22px;width:21px;font-size:14px;}
+.rp-stacked .rp-panes {flex-direction:column;}
+.rp-stacked .rp-preview {width:100%;}
+.rp-stacked .rp-tree {border-top:1px solid var(--dv-peekView-border,#536988);}
+.rp-small .rp-row.reference {padding-left:12px;}
+/* A three-row zone still exposes both panes. The resize grip stays fixed. */
+.rp-short .rp-preview {display:block;overflow:auto;}
+.rp-short .rp-code,.rp-short .rp-alert {display:block;overflow:visible;}
+.rp-short.rp-stacked .rp-interior {display:block;overflow-x:hidden;overflow-y:auto;}
+.rp-short.rp-stacked .rp-panes {height:204px;}

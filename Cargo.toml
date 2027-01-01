@@ -1,0 +1,69 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[workspace.dependencies]
+devet-icon-render = { path = "crates/icon-render" }
+resvg = { version = "0.48.1", default-features = false }
+ttf-parser = "0.25.1"
+wuff = "0.2.10"
+png = "0.18"
+devet-extensions = { path = "crates/extensions" }
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+roxmltree = "0.21"
+semver = "1"
+devet-search-document = { path = "crates/search-document" }
+base64 = "0.22"
+crc32fast = "1"
+jiff = { version = "1.1", default-features = false, features = ["std"] }
+devet-config = { path = "crates/config" }
+devet-editor = { path = "crates/editor" }
+devet-files = { path = "crates/files" }
+devet-protocol = { path = "crates/protocol" }
+devet-processes = { path = "crates/processes" }
+devet-git = { path = "crates/git" }
+devet-terminal = { path = "crates/terminal" }
+devet-signals = { path = "crates/signals" }
+devet-storage = { path = "crates/storage" }
+devet-tasks = { path = "crates/tasks" }
+devet-testing = { path = "crates/testing" }
+devet-watch = { path = "crates/watch" }
+uuid = { version = "1", default-features = false, features = ["v4"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", features = ["full", "parsing"] }
+toml = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+similar = "2.7"
+serde_json = { version = "1", features = ["preserve_order"] }
+url = "2"
+percent-encoding = "2"
+glitty-core = { git = "https://github.com/taidge/glitty.git", rev = "9bf412b500b7f31e3ff488f6107a585cb14bad28", default-features = false }
+glory = { version = "=0.15.0", features = ["apace-shell-cpu", "apace-accesskit-cpu", "apace-clipboard"] }
+apace-accesskit-adapter = "=0.2.7"
+fontique = { version = "0.12", default-features = false, features = ["system"] }
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+sapid = "=0.15.1"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+arboard = { version = "3.7", default-features = false }
+wingy = "=0.32.1"
+rfd = "0.18"
+ignore = "0.4"
+globset = "0.4"
+regex = "1"
+rustc-demangle = "0.1"
+dunce = "1"
+tempfile = "3"
+notify = "8.2"
+trash = "5.4"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading"] }
+rustix = {version = "1.1",features = ["fs"]}
+
+[profile.dev]
+debug = "line-tables-only"

@@ -1,0 +1,37 @@
+/* Keep the primary editor visible above the embedded editor and tree. */
+.hier-peek {display:flex; flex-direction:column; height:38%; min-height:170px; min-width:0; flex-shrink:0; border-top:2px solid var(--dv-peekView-border,#6997ed); background:var(--dv-peekViewResult-background,#171d26);}
+.hier-head {display:flex; height:36px; min-width:0; flex-shrink:0; gap:6px; align-items:center; padding:0 7px 0 14px; background:var(--dv-peekViewTitle-background,#232e40); border-bottom:1px solid var(--dv-peekView-border,#354156);}
+.hier-title,.hier-summary,.hier-path,.hier-note,.hier-name {white-space:nowrap; overflow:hidden; min-width:0; text-overflow:ellipsis;}
+.hier-title {font-size:13px;font-weight:600;color:var(--dv-peekViewTitleLabel-foreground,#e0eafb);}
+.hier-summary {font-size:12px; color:var(--dv-peekViewTitleDescription-foreground,#9aaeca);flex-shrink:3;}
+.hier-btn {height:25px; padding:0 8px; color:var(--dv-button-secondaryForeground,#bdd4ff); background:var(--dv-button-secondaryBackground,#2e3b52); border-radius:4px; font-size:12px; white-space:nowrap; overflow:hidden;}
+.hier-btn:hover,.hier-btn:focus {background:var(--dv-button-secondaryHoverBackground,#3a4e6b);}
+.hier-open {background:var(--dv-button-background,#355eaa);color:var(--dv-button-foreground,#ffffff);}
+.hier-open:hover,.hier-open:focus {background:var(--dv-button-hoverBackground,#3a4e6b);color:var(--dv-button-foreground,#ffffff);}
+.hier-btn:disabled {color:var(--dv-disabledForeground,#8292ac);background:var(--dv-button-secondaryBackground,#293446);}
+.hier-body {display:flex;flex-direction:row;min-height:0;min-width:0;flex:1;}
+.hier-preview {display:flex;flex-direction:column;width:53%;min-height:0;min-width:0;overflow:hidden;border-right:1px solid var(--dv-peekView-border,#384356);background:var(--dv-peekViewEditor-background,#151a23);}
+.hier-file,.hier-sites {display:flex;align-items:center;flex-shrink:0;gap:4px;}
+.hier-file {height:27px;min-width:0;padding:0 7px 0 14px;border-bottom:1px solid var(--dv-widget-border,#283141);}
+.hier-path {flex:1;color:var(--dv-peekViewTitleDescription-foreground,#96add1);font-size:12px;}
+.hier-sites {min-width:0;flex-shrink:1;}
+.hier-sites .tool {width:21px;height:21px;flex-shrink:0;font-size:12px;}
+.hier-count {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;color:var(--dv-descriptionForeground,#b5c6e0);}
+.hier-btn.hier-focus {width:52px;height:21px;flex-shrink:0;padding:0 4px;font-size:12px;}
+.hier-btn:focus-visible,.hier-symbol:focus-visible,.hier-flag:focus-visible,.hier-code.editing {outline:1px solid var(--dv-focusBorder,#91b6ff);outline-offset:-1px;}
+.hier-message {display:block;white-space:pre-wrap;margin:8px 14px;font-size:12px;color:var(--dv-list-warningForeground,#e6ba87);}
+.hier-code,.hier-editor {display:flex;flex-direction:column;position:relative;flex:1;min-height:0;min-width:0;overflow:hidden;}
+.hier-notice,.hier-tree {display:block;overflow:auto;flex:1;min-height:0;min-width:0;padding:4px 0;}
+.hier-row {display:flex;flex-direction:row;align-items:center;min-width:0;height:25px;overflow:hidden;padding:0 5px;}
+.hier-row:hover {background:var(--dv-list-hoverBackground,#252e3c);}
+.hier-row.selected {background:var(--dv-peekViewResult-selectionBackground,#2f466c);}
+.hier-indent {flex-shrink:0;}
+.hier-flag,.hier-flag.glyph {width:23px;height:23px;color:var(--dv-icon-foreground,#abc3e4);flex-shrink:0;font-size:12px;border-radius:4px;}
+.hier-flag:hover {background:var(--dv-toolbar-hoverBackground,#415472);color:var(--dv-foreground,#fff);}
+.hier-symbol {display:flex;flex:1;min-width:0;overflow:hidden;justify-content:flex-start;align-items:center;gap:8px;height:25px;}
+.hier-name {font-size:13px;color:var(--dv-peekViewResult-fileForeground,#d1ddf2);}
+.hier-name.deprecated {color:var(--dv-disabledForeground,#92a1b9);text-decoration:line-through;}
+.hier-note {font-size:11px;flex-shrink:3;color:var(--dv-peekViewResult-lineForeground,#95a6c0);}
+.hier-row.selected .hier-note {color:var(--dv-peekViewResult-selectionForeground,#baceed);}
+.hier-row.selected .hier-name {color:var(--dv-peekViewResult-selectionForeground,#d1ddf2);}
+.hier-row .hier-note.failed {color:var(--dv-errorForeground,#ffa4a4);}

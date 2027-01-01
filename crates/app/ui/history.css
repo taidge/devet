@@ -1,0 +1,114 @@
+/* Reuse the SCM pane for either the working copy or a commit snapshot. */
+.history-view,.history-return,.history-mode .history-toggle,.history-mode .scm-actions,.history-mode .field,.history-mode .scm-commit,.history-mode .scm-list {display:none;}
+.history-toggle,.history-mode .history-return {display:flex; height:25px; padding:0 7px; color:var(--dv-textLink-foreground,#a6c5f8); font-size:12px; border-radius:4px;}
+.history-mode .history-view {display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden;}
+/* Apace can hit a clipped, absolutely positioned virtual row. Keep the
+   fixed controls above the partially visible row at the scroll boundary. */
+.history-view > :not(:last-child) {position:relative; z-index:1;}
+.history-view .scm-subhead {height:32px; flex-shrink:0; gap:4px; padding:0 6px;}
+.history-back {width:24px; height:24px; border-radius:4px; font:13px "Segoe MDL2 Assets","Segoe UI Symbol",sans-serif; color:var(--dv-button-secondaryForeground,#c7d8f8);}
+.history-title {flex:1;min-width:0;font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--dv-sideBarSectionHeader-foreground,#bfcee7);}
+.history-reveal-head,.history-open {flex-shrink:0;width:41px;height:23px;border-radius:4px;color:var(--dv-button-secondaryForeground,#bed8ff);background:var(--dv-button-secondaryBackground,#27374d);font-size:12px;}
+.history-reveal-head {width:37px;font:11px Consolas,monospace;}
+.history-open.deleted {width:66px;color:var(--dv-list-warningForeground,#ffd4ad);background:var(--dv-inputValidation-warningBackground,#453629);}
+.history-reveal-head:hover,.history-open:hover {color:var(--dv-button-secondaryForeground,#f3f7ff);background:var(--dv-button-secondaryHoverBackground,#3b5376);}
+.history-reveal-head:focus-visible,.history-open:focus-visible {outline:1px solid var(--dv-focusBorder,#a3caff);outline-offset:-2px;}
+.history-filter {flex-direction:row;align-items:center;gap:4px;height:23px;max-width:130px;overflow:hidden;font-size:12px;white-space:nowrap;padding:0 7px;border:1px solid var(--dv-inputOption-activeBorder,#3b4b65);border-radius:5px;background:var(--dv-inputOption-activeBackground,#27334a);color:var(--dv-inputOption-activeForeground,#b2ceff);}
+.history-filter-label {font-size:12px;white-space:nowrap;overflow:hidden;min-width:0;}
+.history-filter .glyph {width:11px;font-size:10px;color:var(--dv-inputOption-activeForeground,#b2ceff);}
+.history-filter:hover {background:var(--dv-toolbar-hoverBackground,#344663);color:var(--dv-list-hoverForeground,#e0edff);}
+.choices .i-ref-on,.choices .i-ref-apply {color:var(--dv-textLink-foreground,#90baff);}
+.choices .i-ref-off {color:var(--dv-disabledForeground,#8492a9);}
+.history-view .scm-error {margin:5px 12px;}
+.history-row {display:flex;flex-direction:row;height:48px;padding:0 6px;align-items:center;overflow:hidden;}
+.history-row:hover {background:var(--dv-list-hoverBackground,#252c37);}
+/* The menu is promoted to a native layer, outside the scrolling sidebar. */
+.history-menu,.history-menu .sapid-menu {display:flex;flex-direction:column;width:228px;padding:5px;gap:1px;background:var(--dv-menu-background,#222732);border:1px solid var(--dv-menu-border,#414a5d);border-radius:7px;color:var(--dv-menu-foreground,#e1e7f0);}
+.history-menu .sapid-menu {max-height:280px;overflow-y:auto;overflow-x:hidden;}
+.history-menu-branch .sapid-menu-item-label {text-align:left;}
+.history-menu-branch .history-menu-arrow {width:12px;font-size:11px;color:var(--dv-icon-foreground,#95b2de);}
+.history-menu-ref {min-width:0;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.history-menu-item {width:100%;height:28px;justify-content:flex-start;padding:0 12px;font-size:13px;text-align:left;color:var(--dv-menu-foreground,#dde4ef);border-radius:4px;}
+.history-menu-item:hover,.history-menu-item:focus {background:var(--dv-menu-selectionBackground,#314f79);color:var(--dv-menu-selectionForeground,#fff);}
+.history-menu-item:active {background:var(--dv-menu-selectionBackground,#3e6191);}
+.history-menu .sapid-menu-separator {height:1px;flex-shrink:0;margin:4px 6px;background:var(--dv-menu-separatorBackground,#3c4351);}
+.history-head {background:var(--dv-list-inactiveSelectionBackground,#223048);}
+.history-head .history-info {color:var(--dv-list-inactiveSelectionForeground,#9dd3ff);}
+.history-graph {position:relative;height:48px;flex-shrink:0;}
+.history-dot {width:10px;height:10px;border-radius:5px;border:1px solid var(--dv-sideBar-background,#17202e);}
+.history-dot.dot-merge {border-radius:2px;border:2px solid var(--dv-scmGraph-historyItemRemoteRefColor,#d7c9fd);}
+.history-dot.dot-head {border:2px solid var(--dv-focusBorder,#eff6ff);}
+.history-overflow {position:absolute;right:0;top:12px;color:var(--dv-descriptionForeground,#a4b7ce);font-size:12px;}
+.lane-0 {background:var(--dv-scmGraph-foreground1,#79aeff);}
+.lane-1 {background:var(--dv-scmGraph-foreground2,#c69afb);}
+.lane-2 {background:var(--dv-scmGraph-foreground3,#6bd8b5);}
+.lane-3 {background:var(--dv-scmGraph-foreground4,#e4bd72);}
+.lane-4 {background:var(--dv-scmGraph-foreground5,#f08895);}
+.lane-5 {background:var(--dv-scmGraph-historyItemRefColor,#6dd9ee);}
+.history-entry {flex:1;min-width:0;height:48px;padding:0 6px;gap:3px;flex-direction:column;align-items:flex-start;justify-content:center;text-align:left;overflow:hidden;}
+.history-subject.kind-commit {color:var(--dv-sideBar-foreground,#c3d7fc);}
+.history-subject.kind-merge {color:var(--dv-scmGraph-historyItemRemoteRefColor,#c5abff);}
+.history-subject.kind-M {color:var(--dv-gitDecoration-modifiedResourceForeground,#e6c17d);}
+.history-subject.kind-A {color:var(--dv-gitDecoration-addedResourceForeground,#7fd5ad);}
+.history-subject.kind-R {color:var(--dv-gitDecoration-renamedResourceForeground,#7fd5ad);}
+.history-subject.kind-D {color:var(--dv-gitDecoration-deletedResourceForeground,#fc909b);}
+.history-subject,.history-info {white-space:nowrap;overflow:hidden;font-size:13px;width:100%;text-align:left;}
+.history-info {font-size:11px;color:var(--dv-descriptionForeground,#97a7c0);}
+.history-subject.kind-all {color:var(--dv-textLink-foreground,#9ec6ff);font-weight:600;}
+
+/* File browsing stays separate from the comparison graph controls. */
+.history-tools {display:flex; flex-direction:row; align-items:center; flex-shrink:0; gap:2px; min-width:0; height:31px; padding:0 6px; overflow:auto; background:var(--dv-sideBar-background,#1b222d); border-bottom:1px solid var(--dv-sideBarSectionHeader-border,#303946);}
+.history-tool,.history-folder-diff {height:23px; padding:0 5px; border-radius:4px; font-size:12px; color:var(--dv-button-secondaryForeground,#b2c5df);}
+.history-tool.mode {width:34px; padding:0;}
+.history-tool.selected {background:var(--dv-inputOption-activeBackground,#304969); color:var(--dv-inputOption-activeForeground,#e0efff);}
+.history-tool:hover,.history-folder-diff:hover {background:var(--dv-toolbar-hoverBackground,#394e6c); color:var(--dv-list-hoverForeground,#f1f7ff);}
+.history-tool:disabled {background:transparent; color:var(--dv-disabledForeground,#66768d);}
+.history-folder-main {height:100%; flex:1; min-width:0; align-items:center; justify-content:flex-start; overflow:hidden; gap:4px; padding-right:5px;}
+.history-folder-name,.history-folder-count,.history-file .history-info,.history-file .history-subject {min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.history-folder-name {flex:1; text-align:left; color:var(--dv-sideBar-foreground,#d4dff1); font-size:13px;}
+.history-folder-count {flex-shrink:0; max-width:64px; color:var(--dv-descriptionForeground,#99acc9); font-size:11px;}
+.history-indent {flex-shrink:0;}
+.history-folder-diff {width:37px; padding:0; background:var(--dv-button-secondaryBackground,#27374d); color:var(--dv-button-secondaryForeground,#b7d5ff);}
+.history-file.history-head {border-left:3px solid var(--dv-focusBorder,#81b3ff); padding-left:3px; background:var(--dv-list-activeSelectionBackground,#293c57);}
+.history-tool:focus-visible,.history-folder-main:focus-visible,.history-folder-diff:focus-visible,.history-file .history-entry:focus-visible {outline:1px solid var(--dv-focusBorder,#97c3ff); outline-offset:-2px;}
+
+/* Compare is an independent target to the right of the commit subject. */
+.history-subject.kind-commit,.history-subject.kind-merge,.history-info {text-overflow:ellipsis;}
+.history-pick,.history-compare-swap,.history-compare-clear {flex-shrink:0; height:23px; width:40px; border-radius:4px; color:var(--dv-button-secondaryForeground,#bbd0f1); font-size:12px; background:var(--dv-button-secondaryBackground,#273244);}
+.history-pick.target,.history-compare-swap {background:var(--dv-inputOption-activeBackground,#2d4768);color:var(--dv-inputOption-activeForeground,#d9eaff);}
+.history-pick.pinned {background:var(--dv-inputValidation-warningBackground,#4d3c25);color:var(--dv-list-warningForeground,#ffdc97);}
+.history-pick:hover,.history-compare-swap:hover,.history-compare-clear:hover {background:var(--dv-button-secondaryHoverBackground,#3b5376);color:var(--dv-button-secondaryForeground,#f5f9ff);}
+.history-pick:focus-visible,.history-compare-swap:focus-visible,.history-compare-clear:focus-visible {outline:1px solid var(--dv-focusBorder,#a3caff);outline-offset:-2px;}
+.history-compare {display:flex;flex-direction:column;flex-shrink:0;min-width:0;padding:4px 7px 5px 10px;gap:2px;background:var(--dv-sideBarSectionHeader-background,#1c2635);border-bottom:1px solid var(--dv-sideBarSectionHeader-border,#34455e);}
+.history-compare-tools,.history-endpoint {display:flex;align-items:center;flex-direction:row;min-width:0;gap:5px;}
+.history-compare-tools {height:24px;}
+.history-compare-title {color:var(--dv-sideBarSectionHeader-foreground,#dbe8fe);font-size:12px;font-weight:600;}
+.history-endpoint {height:19px;}
+.history-end {width:30px;flex-shrink:0;font-size:11px;color:var(--dv-descriptionForeground,#95adce);}
+.history-oid {flex-shrink:0;white-space:nowrap;color:var(--dv-scmGraph-historyItemBaseRefColor,#ebcc93);font:12px Consolas,monospace;}
+.history-tip {flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:var(--dv-descriptionForeground,#c2d1e6);font-size:12px;}
+
+/* Keep commit graph x positions fixed. Children use the disclosure column
+   for file status and the trailing comparison column for the other action. */
+.history-row.history-commit,.history-row.history-inline {padding-right:3px;}
+.history-commit .history-pick {width:37px;}
+.history-expand,.history-child-kind {width:20px;flex-shrink:0;text-align:center;color:var(--dv-icon-foreground,#a1b9dd);}
+.history-child-icons {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:20px;flex-shrink:0;}
+.history-expand {height:30px;border-radius:4px;font:11px "Segoe MDL2 Assets","Segoe UI Symbol",sans-serif;}
+.history-inline {background:var(--dv-sideBar-background,#191e27);}
+.history-inline:hover {background:var(--dv-list-hoverBackground,#252c37);}
+.history-inline.history-head {background:var(--dv-list-inactiveSelectionBackground,#293c57);}
+.history-child-kind {font:600 12px Consolas,monospace;}
+.history-child-kind.kind-A {color:var(--dv-gitDecoration-addedResourceForeground,#7fd5ad);}
+.history-child-kind.kind-R {color:var(--dv-gitDecoration-renamedResourceForeground,#7fd5ad);}
+.history-child-kind.kind-M {color:var(--dv-gitDecoration-modifiedResourceForeground,#e6c17d);}
+.history-child-kind.kind-D {color:var(--dv-gitDecoration-deletedResourceForeground,#fc909b);}
+.history-child-note.error .history-subject {color:var(--dv-errorForeground,#fc909b);}
+.history-inline .history-entry,.history-commit .history-entry {padding:0 4px;}
+.history-inline .history-subject {text-overflow:ellipsis;color:var(--dv-sideBar-foreground,#cdd8ea);}
+.history-inline .kind-more {color:var(--dv-textLink-foreground,#9dbff7);}
+.history-child-note {display:flex;flex-direction:column;justify-content:center;gap:3px;min-width:0;flex:1;height:48px;overflow:hidden;padding:0 4px 0 24px;}
+.history-child-note .history-subject {font-size:12px;color:var(--dv-descriptionForeground,#9eafc8);}
+.history-child-alt {flex-shrink:0;width:41px;height:23px;font-size:12px;color:var(--dv-button-secondaryForeground,#bed8ff);background:var(--dv-button-secondaryBackground,#27374d);border-radius:4px;}
+.history-child-alt:hover,.history-expand:hover {background:var(--dv-button-secondaryHoverBackground,#3b5376);color:var(--dv-list-hoverForeground,#fff);}
+.history-expand:focus-visible,.history-child-alt:focus-visible,.history-inline .history-entry:focus-visible,.history-commit .history-entry:focus-visible {outline:1px solid var(--dv-focusBorder,#a3caff);outline-offset:-2px;}

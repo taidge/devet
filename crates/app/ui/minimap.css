@@ -1,0 +1,21 @@
+/* WIDTH includes the ten-pixel lane underneath the editor's scrollbar. */
+.dv-map {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 92px;
+  height: 100%;
+  overflow: hidden;
+  background: var(--dv-minimap-background,#16191f);
+  border-left: 1px solid var(--dv-editorOverviewRuler-border,#262c37);
+}
+.dv-map-frame {
+  position: absolute;
+  width: 81px;
+  border: 1px solid var(--dv-minimapSlider-background,rgba(153,180,228,0.30));
+  background: var(--dv-minimapSlider-background,rgba(132,160,212,0.14));
+}
+.dv-map:hover .dv-map-frame {
+  border-color: var(--dv-minimapSlider-hoverBackground,rgba(162,191,245,0.60));
+  background: var(--dv-minimapSlider-hoverBackground,rgba(132,160,212,0.23));
+}

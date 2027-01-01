@@ -1,0 +1,13 @@
+.tree-entry.tree-move .item, .tree-entry.tree-move .item.current, .project.tree-move {
+    background:var(--dv-list-dropBackground,#294e79);
+    border-color:var(--dv-list-focusOutline,#8bc1ff);
+    color:var(--dv-list-activeSelectionForeground,#f1f7ff);
+}
+.tree-entry.tree-copy .item, .tree-entry.tree-copy .item.current, .project.tree-copy {
+    background:var(--dv-list-dropBackground,#204e48);
+    border-color:var(--dv-list-dropBetweenBackground,#79d7c0);
+    color:var(--dv-list-activeSelectionForeground,#e3fff8);
+}
+.tree.tree-move { background:var(--dv-list-dropBackground,#1b2c42); }
+.tree.tree-copy { background:var(--dv-list-dropBackground,#183331); }
+.match-options .find-scope { width:35px; font-size:12px; }

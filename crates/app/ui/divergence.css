@@ -1,0 +1,21 @@
+/* A separate dashed comparison marker on the same 48px pitch as history lanes. */
+.history-direction {position:relative; flex-shrink:0; height:48px;}
+.history-direction .direction-track {position:absolute; top:0; width:21px; height:48px;}
+.history-direction .direction-through {position:absolute; top:0; width:2px; height:48px;}
+.history-direction .direction-stem {position:absolute; left:7px; width:2px; height:12px; border-left:2px dashed var(--dv-charts-lines,#71849e);}
+.history-direction .direction-stem.above {top:0;}
+.history-direction .direction-stem.below {bottom:0;}
+.history-direction .direction-stem.through {top:0; height:48px;}
+.history-direction.incoming .direction-stem.through {border-left-color:var(--dv-scmGraph-foreground2,#5fae99);}
+.history-direction.outgoing .direction-stem.through {border-left-color:var(--dv-scmGraph-foreground3,#a48ace);}
+.history-direction .direction-ring {position:absolute; left:-2px; top:14px; width:20px; height:20px; display:flex; align-items:center; justify-content:center; border-radius:10px;}
+.history-direction.incoming .direction-ring {border:1px dashed var(--dv-scmGraph-foreground2,#75d5b3); background:var(--dv-diffEditor-insertedLineBackground,#1e3532);}
+.history-direction.outgoing .direction-ring {border:1px dashed var(--dv-scmGraph-foreground3,#c4a2fa); background:var(--dv-list-inactiveSelectionBackground,#302a44);}
+.history-direction .direction-arrow {font:14px "Segoe UI Symbol",sans-serif; line-height:17px; text-align:center;}
+.history-direction.incoming .direction-arrow,.history-subject.kind-incoming {color:var(--dv-scmGraph-foreground2,#8be6c2);}
+.history-direction.outgoing .direction-arrow,.history-subject.kind-outgoing {color:var(--dv-scmGraph-foreground3,#cfb5ff);}
+.history-subject.kind-incoming,.history-subject.kind-outgoing {font-weight:600; text-overflow:ellipsis;}
+.history-direction + .history-expand + .history-entry,.history-direction + .history-child-kind + .history-entry {min-width:0;padding-left:4px;}
+.history-direction + .history-expand + .history-entry .history-info {text-overflow:ellipsis;}
+.history-notice {display:block; flex-shrink:0; max-height:80px; overflow:auto; padding:7px 12px; background:var(--dv-sideBarSectionHeader-background,#202833); border-bottom:1px solid var(--dv-sideBarSectionHeader-border,#303b4b);}
+.history-notice-text {display:block; color:var(--dv-descriptionForeground,#bacde7); font-size:12px; line-height:17px; white-space:pre-wrap; overflow-wrap:anywhere;}
