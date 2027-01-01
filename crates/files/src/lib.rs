@@ -9,16 +9,14 @@ use ignore::WalkBuilder;
 use tempfile::NamedTempFile;
 
 pub mod ops;
-mod pattern;
+use devet_pattern as pattern;
 mod scoped;
 pub mod search_editor;
 pub use devet_explorer::{excluded, relocated, selection};
 mod watcher;
-pub use pattern::{Options, Pattern};
+pub use pattern::{MAX_BYTES, Options, Pattern};
 pub use scoped::{FileReplacement, ReplacementMatch, ScopeFilter, preview_scoped, search_scoped};
 pub use watcher::{DiskEvents, FileIdentity, Watcher};
-
-pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
