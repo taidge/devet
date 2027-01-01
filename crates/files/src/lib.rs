@@ -12,7 +12,7 @@ pub mod ops;
 mod pattern;
 mod scoped;
 pub mod search_editor;
-pub mod selection;
+pub use devet_explorer::{excluded, relocated, selection};
 mod watcher;
 pub use pattern::{Options, Pattern};
 pub use scoped::{FileReplacement, ReplacementMatch, ScopeFilter, preview_scoped, search_scoped};
@@ -32,13 +32,6 @@ pub struct Hit {
     pub line: usize,
     pub column: usize,
     pub preview: String,
-}
-
-fn excluded(name: &OsStr) -> bool {
-    matches!(
-        name.to_str(),
-        Some(".git" | ".hg" | ".svn" | "node_modules" | "target" | "__pycache__" | ".venv")
-    )
 }
 
 /// The explorer keeps dotfiles and ignored sources accessible for manual editing.

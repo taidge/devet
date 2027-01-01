@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.100"
 
 [workspace.dependencies]
+devet-explorer = { path = "crates/explorer" }
 devet-icon-render = { path = "crates/icon-render" }
 resvg = { version = "0.48.1", default-features = false }
 ttf-parser = "0.25.1"
