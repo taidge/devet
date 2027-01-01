@@ -8,8 +8,8 @@ use std::{
     time::SystemTime,
 };
 
-pub use devet_explorer::{Kind, destination};
 use devet_explorer::validate_name;
+pub use devet_explorer::{Kind, destination};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Stamp {
