@@ -1,8 +1,10 @@
 //! A compiled pattern shared by the editor and workspace search. All ranges
 //! here are UTF-8 byte ranges in the original, unmodified input.
-use super::MAX_BYTES;
+
 use regex::{Captures, Regex, RegexBuilder};
 use std::{collections::HashMap, ops::Range, sync::LazyLock};
+
+pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct Options {
@@ -53,7 +55,7 @@ impl Pattern {
         })
     }
 
-    pub(super) fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    pub fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
         self.matcher.find_iter(text).map(|m| m.range())
     }
 
@@ -227,7 +229,7 @@ impl Pattern {
     /// also tracks deletions and zero-width matches, which cannot be recovered
     /// by searching the resulting text. Ordinary editor replacements need no
     /// additional allocations for the trace.
-    pub(super) fn replace_recording(
+    pub fn replace_recording(
         &self,
         text: &str,
         replacement: &str,
@@ -394,7 +396,7 @@ impl Template<'_> {
     }
 }
 
-pub(super) fn append(output: &mut String, part: &str, limit: usize) -> Result<(), String> {
+pub fn append(output: &mut String, part: &str, limit: usize) -> Result<(), String> {
     if part.len() > limit.saturating_sub(output.len()) {
         return Err(format!("Replacement would exceed {limit} bytes"));
     }
