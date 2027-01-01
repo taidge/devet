@@ -395,27 +395,103 @@ fn page(root: &Path, mut cursor: Cursor) -> Result<Data, String> {
         return Ok(Data::Log(vec![], None));
     }
     let bytes = communicate(
-        command(root)
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args([
-                "-c",
-                "log.showSignature=false",
-                "log",
-                "--topo-order",
-                "--no-notes",
-                "--no-patch",
-                "--encoding=UTF-8",
-                "-z",
-                "--format=tformat:%H%x00%P%x00%as%x00%an%x00%s",
-                &format!("--skip={}", cursor.skip),
-                &format!("--max-count={}", PAGE + 1),
-                "--stdin",
-            ]),
+        pinned(root).args(log_args(cursor.skip)).arg("--stdin"),
         false,
         Some(cursor.snapshot.roots.clone()),
     )?;
-    let text = String::from_utf8_lossy(&bytes);
+    let (mut commits, more) = parse_log(&bytes)?;
+    for entry in &mut commits {
+        let hash = &entry.oid;
+        let references = cursor
+            .snapshot
+            .references
+            .get(hash)
+            .cloned()
+            .unwrap_or_default();
+        let mut refs = Vec::new();
+        if hash == &cursor.snapshot.head {
+            refs.push("HEAD".into());
+        }
+        refs.extend(references.iter().map(|r| match r.kind {
+            RefKind::Tag => format!("tag: {}", r.name),
+            _ => r.name.clone(),
+        }));
+        entry.refs = refs;
+        entry.references = references;
+    }
+    cursor.skip += commits.len();
+    Ok(Data::Log(commits, more.then_some(cursor)))
+}
+
+fn log_args(skip: usize) -> Vec<String> {
+    let mut args = vec![
+        "-c",
+        "log.showSignature=false",
+        "log",
+        "--topo-order",
+        "--no-notes",
+        "--no-patch",
+        "--encoding=UTF-8",
+        "-z",
+        "--format=tformat:%H%x00%P%x00%as%x00%an%x00%s",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    args.extend([
+        format!("--skip={skip}"),
+        format!("--max-count={}", PAGE + 1),
+    ]);
+    args
+}
+
+/// Read-only Git arguments for native or remote transports. Pass as separate
+/// arguments, with lazy fetch and replacement objects disabled.
+pub enum Query<'a> {
+    Page { head: &'a str, skip: usize },
+    Diff(&'a Commit),
+}
+impl Query<'_> {
+    pub fn args(&self) -> Result<Vec<String>, String> {
+        let mut args = match self {
+            Self::Page { head, skip } => {
+                let mut args = log_args(*skip);
+                args.push(oid(head)?.to_owned());
+                args
+            }
+            Self::Diff(entry) => {
+                let mut args = [
+                    "diff-tree",
+                    "-r",
+                    "--root",
+                    "--no-commit-id",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--find-renames",
+                    "--patch",
+                    "--unified=3",
+                ]
+                .map(String::from)
+                .to_vec();
+                if let Some(base) = entry.first_parent() {
+                    args.push(oid(base)?.to_owned());
+                }
+                args.push(oid(&entry.oid)?.to_owned());
+                args
+            }
+        };
+        args.push("--".into());
+        Ok(args)
+    }
+    pub fn read(&self, root: &Path) -> Result<Vec<u8>, String> {
+        output(pinned(root).args(self.args()?), false)
+    }
+}
+
+/// Decode a page and indicate whether another page is available.
+pub fn parse_log(bytes: &[u8]) -> Result<(Vec<Commit>, bool), String> {
+    let text = String::from_utf8_lossy(bytes);
     let mut fields = text.split_terminator('\0');
     let mut commits = Vec::new();
     while let Some(hash) = fields.next() {
@@ -424,26 +500,12 @@ fn page(root: &Path, mut cursor: Cursor) -> Result<Data, String> {
             .split_whitespace()
             .map(|s| oid(s).map(str::to_owned))
             .collect::<Result<Vec<_>, _>>()?;
-        let references = cursor
-            .snapshot
-            .references
-            .get(hash)
-            .cloned()
-            .unwrap_or_default();
-        let mut refs = Vec::new();
-        if hash == cursor.snapshot.head {
-            refs.push("HEAD".into());
-        }
-        refs.extend(references.iter().map(|r| match r.kind {
-            RefKind::Tag => format!("tag: {}", r.name),
-            _ => r.name.clone(),
-        }));
         commits.push(Commit {
             oid: oid(hash)?.to_owned(),
             merge: parents.len() > 1,
             parents,
-            refs,
-            references,
+            refs: vec![],
+            references: vec![],
             date: next()?.to_owned(),
             author: next()?.to_owned(),
             subject: next()?.to_owned(),
@@ -451,8 +513,27 @@ fn page(root: &Path, mut cursor: Cursor) -> Result<Data, String> {
     }
     let more = commits.len() > PAGE;
     commits.truncate(PAGE);
-    cursor.skip += commits.len();
-    Ok(Data::Log(commits, more.then_some(cursor)))
+    Ok((commits, more))
+}
+
+#[test]
+fn transport_pages_validate_objects_and_bound_results() {
+    let hash = "a".repeat(40);
+    let record = format!("{hash}\0\x002026-10-01\0Ada\0A title\0");
+    let (rows, more) = parse_log(record.repeat(PAGE + 1).as_bytes()).unwrap();
+    assert!(more);
+    assert_eq!(rows.len(), PAGE);
+    assert_eq!(rows[0].subject, "A title");
+    assert!(parse_log(hash.as_bytes()).is_err());
+    assert!(
+        Query::Page {
+            head: "--all",
+            skip: 0
+        }
+        .args()
+        .is_err()
+    );
+    assert!(Query::Diff(&rows[0]).args().unwrap().contains(&hash));
 }
 
 fn tree(root: &Path, commit: &Commit, file: Option<&File>) -> Result<Vec<u8>, String> {

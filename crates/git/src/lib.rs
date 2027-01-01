@@ -486,7 +486,15 @@ fn communicate_limited(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Unable to run Git: {e}"))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound
+                && cmd.get_current_dir().is_some_and(Path::is_dir)
+            {
+                "Git executable not found".to_owned()
+            } else {
+                format!("Unable to run Git: {e}")
+            }
+        })?;
     let writer = input.map(|bytes| {
         let mut pipe = child.stdin.take().unwrap();
         thread::spawn(move || pipe.write_all(&bytes))
