@@ -16,6 +16,7 @@ pub struct Change {
 pub type RawEdit = (std::ops::Range<usize>, String);
 pub(crate) type EditParts = Vec<(usize, usize, usize)>;
 
+#[derive(Clone, Debug)]
 pub(crate) struct LineRevision {
     text: String,
     endings: Vec<Ending>,
@@ -36,6 +37,7 @@ impl LineRevision {
 
 /// A move, copy or undo of a copy. Both positions refer to the same
 /// pre-edit snapshot. Keep the exact terminators of the pasted fragment.
+#[derive(Clone, Debug)]
 pub(crate) struct DragEdit {
     cut: Option<Range<usize>>,
     paste: Option<(usize, String, Vec<Ending>)>,
@@ -74,7 +76,7 @@ enum Ending {
 
 /// Only the terminators that a span actually removed. The common inline
 /// edit has an empty slice and needs no additional allocation.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct SpanEndings(Box<[Ending]>);
 
 impl SpanEndings {
@@ -156,7 +158,7 @@ impl Position {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AnchorEdit {
     // One-based lines and UTF-16 columns in transaction application order.
     start: (usize, usize),
@@ -183,7 +185,7 @@ impl AnchorEdit {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Search {
     config: Config,
     saved_config: Config,
@@ -247,7 +249,7 @@ impl Search {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Document {
     pub id: u64,
     pub path: Option<PathBuf>,
@@ -271,6 +273,54 @@ pub struct Document {
 }
 
 impl Document {
+    /// Construct a standalone untitled buffer preserving BOM and per-line endings.
+    pub fn untitled(id: u64, raw: &str) -> Self {
+        Self::new(id, raw)
+    }
+
+    /// Construct a standalone path-backed buffer without requiring a `Tabs` container.
+    pub fn open(id: u64, path: impl Into<PathBuf>, raw: &str) -> Self {
+        Self::load(id, path.into(), raw)
+    }
+
+    /// Record the current buffer contents and line endings as saved, optionally updating its path.
+    pub fn mark_saved(&mut self, path: Option<PathBuf>) {
+        if let Some(path) = path {
+            self.set_path(path);
+        }
+        if let Some(search) = &mut self.search {
+            if search.config != search.saved_config {
+                search.saved_header = search.header(false).into_owned();
+                search.saved_config.clone_from(&search.config);
+            }
+            if search
+                .generated
+                .as_ref()
+                .is_some_and(|body| body == &self.text)
+            {
+                search.generated = None;
+            } else if search.generated.is_none() && self.saved != self.text {
+                search.generated = Some(std::mem::take(&mut self.saved));
+            }
+        }
+        self.saved.clone_from(&self.text);
+        self.saved_endings.clone_from(&self.endings);
+        self.dirty = false;
+    }
+
+    /// Convert a UTF-8 byte offset in `self.text` to a zero-based UTF-16 code-unit offset.
+    pub fn utf16_offset(&self, byte: usize) -> Result<usize, String> {
+        if byte > self.text.len() || !self.text.is_char_boundary(byte) {
+            return Err(format!("Invalid UTF-8 byte offset {byte}"));
+        }
+        Ok(self.coordinates(byte).1)
+    }
+
+    /// Convert a zero-based UTF-16 code-unit offset in `self.text` to a UTF-8 byte offset.
+    pub fn byte_offset_from_utf16(&self, units: usize) -> Result<usize, String> {
+        self.anchor.seek(&self.text, units).map(|pos| pos.byte)
+    }
+
     fn new(id: u64, raw: &str) -> Self {
         Self::body(
             id,
@@ -861,7 +911,7 @@ impl Document {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Tabs {
     pub docs: Vec<Document>,
     pub active: Option<u64>,
@@ -1028,25 +1078,7 @@ impl Tabs {
 
     pub fn saved(&mut self, id: u64, path: PathBuf) {
         if let Some(doc) = self.docs.iter_mut().find(|doc| doc.id == id) {
-            doc.set_path(path);
-            if let Some(search) = &mut doc.search {
-                if search.config != search.saved_config {
-                    search.saved_header = search.header(false).into_owned();
-                    search.saved_config.clone_from(&search.config);
-                }
-                if search
-                    .generated
-                    .as_ref()
-                    .is_some_and(|body| body == &doc.text)
-                {
-                    search.generated = None;
-                } else if search.generated.is_none() && doc.saved != doc.text {
-                    search.generated = Some(std::mem::take(&mut doc.saved));
-                }
-            }
-            doc.saved.clone_from(&doc.text);
-            doc.saved_endings.clone_from(&doc.endings);
-            doc.dirty = false;
+            doc.mark_saved(Some(path));
         }
     }
 

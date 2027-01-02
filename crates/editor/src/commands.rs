@@ -1,6 +1,6 @@
 //! Keyboard-only typing features and line operations. A command commits at
 //! most one patch, even when it changes many non-contiguous parts of a file.
-use super::{Cursor, Editor, Patch, TAB, at_column, line_end, line_start, width};
+use super::{Cursor, Editor, Patch, at_column, line_end, line_start, width_with_tab};
 use crate::{brackets::literal, folding::matching_bracket, model::Document, syntax};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -244,10 +244,11 @@ impl Editor {
     }
 
     pub fn newline(&mut self, doc: &mut Document) {
-        self.edit_each(doc, Self::newline_patch);
+        let unit = self.indent_options.unit();
+        self.edit_each(doc, |doc, cursor| Self::newline_patch(doc, cursor, unit));
     }
 
-    fn newline_patch(doc: &Document, cursor: Cursor) -> Patch {
+    fn newline_patch(doc: &Document, cursor: Cursor, unit: &str) -> Patch {
         let mut range = cursor.range();
         let start = line_start(&doc.text, range.start);
         let prefix = &doc.text[start..range.start];
@@ -262,7 +263,7 @@ impl Editor {
             insert.push_str(if indentation.ends_with('\t') {
                 "\t"
             } else {
-                TAB
+                unit
             });
         }
         let head = range.start + insert.len();
@@ -361,8 +362,10 @@ impl Editor {
     }
 
     pub fn indent(&mut self, doc: &mut Document, outdent: bool) {
+        let unit = self.indent_options.unit();
+        let step = self.indent_options.width();
         if !outdent && self.ordered().all(|c| c.head == c.anchor) {
-            return self.insert(doc, TAB);
+            return self.insert(doc, unit);
         }
         let text = &doc.text;
         let mut edits = Changes::default();
@@ -373,16 +376,13 @@ impl Editor {
                     let removed = if line.starts_with('\t') {
                         1
                     } else {
-                        line.bytes()
-                            .take(TAB.len())
-                            .take_while(|&b| b == b' ')
-                            .count()
+                        line.bytes().take(step).take_while(|&b| b == b' ').count()
                     };
                     if removed != 0 {
                         edits.push(text, at..at + removed, "");
                     }
                 } else {
-                    edits.push(text, at..at, TAB);
+                    edits.push(text, at..at, unit);
                 }
                 at += line.len() + 1;
             }
@@ -431,6 +431,8 @@ impl Editor {
     fn delete_lines(&mut self, doc: &mut Document) {
         let text = &doc.text;
         let mut edits = Changes::default();
+        let tab_width = self.indent_options.width();
+        let measure = |g: &str| width_with_tab(g, tab_width);
         for Block { mut range, cursors } in self.blocks(text, true, false) {
             let (target, line) = if range.end < text.len() {
                 range.end += 1;
@@ -449,9 +451,9 @@ impl Editor {
             for c in cursors {
                 let col = text[line_start(text, c.head)..c.head]
                     .graphemes(true)
-                    .map(width)
+                    .map(&measure)
                     .sum();
-                let head = target + at_column(line, col, width);
+                let head = target + at_column(line, col, measure);
                 edits.destinations.push((c, Cursor::new(head, head)));
             }
         }

@@ -10,7 +10,7 @@ use std::{
 type Part = (usize, usize, usize);
 type Restored = (usize, Range<usize>, Range<usize>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Detail {
     pub(super) parts: Box<[Part]>,
     recovery: Option<Box<Recovery>>,
@@ -18,6 +18,7 @@ pub(super) struct Detail {
 
 // Remember only lossy mappings (for example a deleted reference). A new
 // preview, or a caret moved since the edit, must not inherit old positions.
+#[derive(Clone)]
 struct Recovery {
     identity: Weak<()>,
     count: usize,

@@ -21,14 +21,14 @@ pub struct LineSyntax {
     pub tokens: Arc<[Token]>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Row {
     // Relative to page start so suffix pages survive byte displacements.
     offset: usize,
     syntax: LineSyntax,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Page {
     rows: Vec<Row>,
     count: usize,
@@ -38,7 +38,7 @@ struct Page {
 // Structural passes traverse entire files. A bit per source byte (only
 // through the last delimiter) and three masks for up to 32 lines let
 // folding and bracket matching skip re-lexing evicted pages.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Structure {
     fence: u64,
     comment: u64,
@@ -134,7 +134,7 @@ impl StructuralLine<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Block {
     structure: Arc<Structure>,
     id: u64,
@@ -145,7 +145,7 @@ struct Block {
     after: State,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Index {
     language: String,
     revision: u64,
@@ -161,6 +161,12 @@ struct Index {
 
 #[derive(Debug, Default)]
 pub(crate) struct Cache(Mutex<Index>);
+
+impl Clone for Cache {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(self.0.lock().unwrap().clone()))
+    }
+}
 
 impl Cache {
     // The caller has validated and normalized every edit. Bytes outside

@@ -56,9 +56,61 @@ pub enum Motion {
 }
 
 pub(crate) const TAB: &str = "    ";
+const SPACES_16: &str = "                ";
+
+/// Per-editor indentation width and tab/space insertion policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndentOptions {
+    pub tab_size: u8,
+    pub insert_spaces: bool,
+}
+
+impl Default for IndentOptions {
+    fn default() -> Self {
+        Self {
+            tab_size: 4,
+            insert_spaces: true,
+        }
+    }
+}
+
+impl IndentOptions {
+    pub const MIN_TAB_SIZE: u8 = 1;
+    pub const MAX_TAB_SIZE: u8 = 16;
+
+    pub const fn new(tab_size: u8, insert_spaces: bool) -> Self {
+        let clamped = if tab_size < Self::MIN_TAB_SIZE {
+            Self::MIN_TAB_SIZE
+        } else if tab_size > Self::MAX_TAB_SIZE {
+            Self::MAX_TAB_SIZE
+        } else {
+            tab_size
+        };
+        Self {
+            tab_size: clamped,
+            insert_spaces,
+        }
+    }
+
+    pub const fn width(self) -> usize {
+        Self::new(self.tab_size, self.insert_spaces).tab_size as usize
+    }
+
+    pub fn unit(self) -> &'static str {
+        if self.insert_spaces {
+            &SPACES_16[..self.width()]
+        } else {
+            "\t"
+        }
+    }
+}
 
 pub(crate) fn width(s: &str) -> usize {
-    if s == "\t" { TAB.len() } else { s.width() }
+    width_with_tab(s, TAB.len())
+}
+
+pub(crate) fn width_with_tab(s: &str, tab_width: usize) -> usize {
+    if s == "\t" { tab_width } else { s.width() }
 }
 
 fn line_start(text: &str, byte: usize) -> usize {
@@ -113,6 +165,7 @@ fn normalized(s: &str) -> String {
 }
 
 // Store only the replaced span. Applying an inverse change produces its redo.
+#[derive(Clone)]
 struct Patch {
     range: Range<usize>,
     insert: String,
@@ -120,6 +173,7 @@ struct Patch {
     anchor: usize,
 }
 
+#[derive(Clone)]
 enum Transaction {
     /// Ordering barrier only. The workspace journal owns the actual operation.
     Path,
@@ -148,11 +202,13 @@ mod closed_history;
 mod path_history;
 pub use closed_history::ClosedHistory;
 
+#[derive(Clone)]
 enum HistoryLink {
     Text(UndoGroup),
     Resource(std::sync::Weak<()>),
 }
 
+#[derive(Clone)]
 struct History {
     // The sequence of entry into this stack, independent of front eviction.
     sequence: usize,
@@ -189,6 +245,7 @@ pub struct Editor {
     pub left: usize,
     desired_column: Option<usize>,
     upstream: bool,
+    indent_options: IndentOptions,
     wrap: Option<Box<wrap::Projection>>,
     wrap_rules: WrapRules,
     wrap_override: Option<bool>,
@@ -212,7 +269,89 @@ pub struct Editor {
     redo: Vec<History>,
 }
 
+impl Clone for Editor {
+    fn clone(&self) -> Self {
+        Self {
+            head: self.head,
+            anchor: self.anchor,
+            top: self.top,
+            left: self.left,
+            desired_column: self.desired_column,
+            upstream: self.upstream,
+            indent_options: self.indent_options,
+            wrap: None,
+            wrap_rules: self.wrap_rules,
+            wrap_override: self.wrap_override,
+            lenses: None,
+            view_zones: None,
+            injections: Default::default(),
+            folds: self.folds.clone(),
+            secondary: self.secondary.clone(),
+            whole_word: self.whole_word,
+            snippet: None,
+            smart: None,
+            linked: None,
+            tracked: self.tracked.clone(),
+            preview_identity: None,
+            relay: None,
+            history_id: self.history_id,
+            history_clock: self.history_clock,
+            undo: self.undo.clone(),
+            undo_bytes: self.undo_bytes,
+            redo: self.redo.clone(),
+        }
+    }
+}
+
 impl Editor {
+    pub fn indent_options(&self) -> IndentOptions {
+        self.indent_options
+    }
+
+    pub fn set_indent_options(&mut self, options: IndentOptions) {
+        self.indent_options = IndentOptions::new(options.tab_size, options.insert_spaces);
+    }
+
+    /// Return the primary `(anchor, head)` selection in zero-based UTF-16 code units.
+    pub fn selection_utf16(&self, doc: &Document) -> (usize, usize) {
+        (doc.coordinates(self.anchor).1, doc.coordinates(self.head).1)
+    }
+
+    /// Move the primary selection using zero-based UTF-16 code-unit offsets.
+    pub fn set_selection_utf16(
+        &mut self,
+        doc: &Document,
+        anchor: usize,
+        head: usize,
+    ) -> Result<(), String> {
+        let anchor_byte = doc.byte_offset_from_utf16(anchor)?;
+        let head_byte = doc.byte_offset_from_utf16(head)?;
+        self.set_head(anchor_byte, false);
+        if head_byte != anchor_byte {
+            self.set_head(head_byte, true);
+        }
+        Ok(())
+    }
+
+    /// Apply one undoable replacement addressed by zero-based UTF-16 offsets and
+    /// place the caret at the end of the inserted text.
+    pub fn replace_utf16(
+        &mut self,
+        doc: &mut Document,
+        range: Range<usize>,
+        insert: &str,
+    ) -> Result<(), String> {
+        if range.start > range.end {
+            return Err("Reversed UTF-16 replacement range".into());
+        }
+        let start = doc.byte_offset_from_utf16(range.start)?;
+        let end = doc.byte_offset_from_utf16(range.end)?;
+        let insert = normalized(insert);
+        let caret = start + insert.len();
+        self.replace_and_select(doc, start..end, insert, caret..caret);
+        Ok(())
+    }
+
     pub fn folds(&self) -> &Folds {
         &self.folds
     }
@@ -226,6 +365,7 @@ impl Editor {
         swap(&mut self.left, &mut other.left);
         swap(&mut self.desired_column, &mut other.desired_column);
         swap(&mut self.upstream, &mut other.upstream);
+        swap(&mut self.indent_options, &mut other.indent_options);
         swap(&mut self.wrap, &mut other.wrap);
         swap(&mut self.wrap_rules, &mut other.wrap_rules);
         swap(&mut self.wrap_override, &mut other.wrap_override);
@@ -418,10 +558,12 @@ impl Editor {
             Start => 0,
             Finish => s.len(),
             Up | Down | PageUp | PageDown => {
+                let tab_width = self.indent_options.width();
+                let measure = |g: &str| width_with_tab(g, tab_width);
                 let start = line_start(s, h);
                 let column = cursor
                     .desired_column
-                    .unwrap_or_else(|| s[start..h].graphemes(true).map(width).sum());
+                    .unwrap_or_else(|| s[start..h].graphemes(true).map(&measure).sum());
                 desired = Some(column);
                 let count = if matches!(m, PageUp | PageDown) {
                     rows.max(1)
@@ -436,7 +578,7 @@ impl Editor {
                         .min(self.folds.visible(doc.line_count() - 1))
                 };
                 let start = self.folds.start(self.folds.physical(target)).unwrap();
-                start + at_column(&s[start..line_end(s, start)], column, width)
+                start + at_column(&s[start..line_end(s, start)], column, measure)
             }
         };
         let line = self.folds.line_of(pos);
@@ -1050,5 +1192,87 @@ mod tests {
         e.insert(&mut doc, "new\r\ntext");
         e.redo(&mut doc);
         assert_eq!(doc.text, "new\ntext");
+    }
+
+    #[test]
+    fn standalone_document_and_editor_clone_preserve_history_folds_and_syntax() {
+        let mut doc = Document::open(
+            1,
+            "demo.rs",
+            "\u{feff}/* 头\r\n🦀 */\r\nfn main() {\r\n    let x = 1;\r\n}",
+        );
+        let mut ed = Editor::default();
+        assert_eq!(doc.language, "Rust");
+        assert!(doc.has_bom());
+        assert!(ed.fold_at(&doc, 2, "fold"));
+        assert!(ed.folds().hidden(3));
+
+        ed.set_selection_utf16(&doc, 5, 7).unwrap();
+        assert_eq!(ed.selected(&doc), "🦀");
+        ed.replace_utf16(&mut doc, 5..7, "😃").unwrap();
+        assert_eq!(ed.selection_utf16(&doc), (7, 7));
+        assert!(doc.dirty());
+        doc.mark_saved(None);
+        assert!(!doc.dirty());
+
+        let (mut cloned_ed, mut cloned_doc) = (ed.clone(), doc.clone());
+        // Mutate the original independently of the clone.
+        ed.replace_utf16(&mut doc, 5..7, "🚀").unwrap();
+        let fn_offset = doc.text.find("fn main").unwrap();
+        assert_eq!(doc.line_syntax(fn_offset).tokens[0].1, "tok-keyword");
+
+        // The clone retains its own undo stack, saved baseline and closed fold.
+        cloned_ed.resync(&cloned_doc);
+        assert!(cloned_ed.folds().hidden(3));
+        cloned_ed.undo(&mut cloned_doc);
+        assert!(cloned_doc.dirty());
+        assert_eq!(cloned_ed.selection_utf16(&cloned_doc), (5, 7));
+        assert!(cloned_doc.disk_text().contains("🦀"));
+        cloned_ed.redo(&mut cloned_doc);
+        assert!(!cloned_doc.dirty());
+        assert!(cloned_doc.disk_text().contains("😃"));
+    }
+
+    #[test]
+    fn utf16_conversion_and_replacement_reject_surrogate_splits_and_bad_ranges() {
+        let mut doc = Document::untitled(7, "a🦀b");
+        let mut ed = Editor::default();
+        assert_eq!(doc.utf16_offset(0).unwrap(), 0);
+        assert_eq!(doc.utf16_offset(1).unwrap(), 1);
+        assert_eq!(doc.utf16_offset(5).unwrap(), 3);
+        assert!(doc.utf16_offset(2).is_err());
+        assert!(doc.utf16_offset(99).is_err());
+        assert!(doc.byte_offset_from_utf16(2).is_err());
+        assert!(ed.set_selection_utf16(&doc, 0, 2).is_err());
+        assert!(ed.replace_utf16(&mut doc, 1..2, "x").is_err());
+        let reversed = std::ops::Range { start: 3, end: 1 };
+        assert!(ed.replace_utf16(&mut doc, reversed, "x").is_err());
+        assert_eq!(doc.text, "a🦀b");
+    }
+
+    #[test]
+    fn configurable_indent_options_control_spaces_tabs_and_pane_swaps() {
+        use super::IndentOptions;
+        let mut doc = Document::open(2, "app.py", "if ok:\n  body");
+        let mut ed = Editor::default();
+        ed.set_indent_options(IndentOptions::new(2, true));
+        assert_eq!(ed.indent_options(), IndentOptions::new(2, true));
+        ed.set_head(6, false);
+        ed.newline(&mut doc);
+        assert_eq!(doc.text, "if ok:\n  \n  body");
+        ed.select_all(&doc);
+        ed.indent(&mut doc, false);
+        assert_eq!(doc.text, "  if ok:\n    \n    body");
+        ed.indent(&mut doc, true);
+        assert_eq!(doc.text, "if ok:\n  \n  body");
+
+        let mut other = Editor::default();
+        other.set_indent_options(IndentOptions::new(0, false));
+        assert_eq!(other.indent_options(), IndentOptions::new(1, false));
+        ed.swap_view(&mut other);
+        assert_eq!(ed.indent_options(), IndentOptions::new(1, false));
+        ed.set_head(0, false);
+        ed.indent(&mut doc, false);
+        assert!(doc.text.starts_with("\tif ok:"));
     }
 }
