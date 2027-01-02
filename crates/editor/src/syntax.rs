@@ -172,8 +172,12 @@ impl Context {
                 _ => (ch.len_utf8(), PLAIN),
             };
         }
-        let hash_comment = matches!(lang, "Python" | "TOML" | "YAML" | "Shell");
+        let hash_comment = matches!(
+            lang,
+            "Python" | "TOML" | "YAML" | "Shell" | "Dockerfile" | "INI" | "Nginx"
+        );
         if hash_comment && ch == '#'
+            || lang == "INI" && ch == ';'
             || lang == "SQL" && s.starts_with("--")
             || !hash_comment && !markup && !matches!(lang, "CSS" | "SQL") && s.starts_with("//")
         {
@@ -215,6 +219,26 @@ impl Context {
             }
             return (len, class);
         }
+        if matches!(lang, "Shell" | "Dockerfile" | "Nginx") && ch == '$' {
+            if s.starts_with("${")
+                && let Some(end) = s[2..].find('}')
+                && !s[2..2 + end].contains(['\n', '"', '\'', ' ', '\t'])
+            {
+                return (end + 3, META);
+            }
+            let name = identifier(&s[1..]);
+            if name > 0 {
+                return (1 + name, META);
+            }
+        }
+        if lang == "Dockerfile" && s.starts_with("--") {
+            let flag_len = s[2..]
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .unwrap_or(s.len() - 2);
+            if flag_len > 0 {
+                return (2 + flag_len, META);
+            }
+        }
         if first {
             // Do not swallow comments and string literals after directives.
             if lang == "Rust" && (s.starts_with("#[") || s.starts_with("#![")) {
@@ -223,12 +247,38 @@ impl Context {
             if matches!(lang, "C" | "C++" | "C#") && ch == '#' || lang == "Python" && ch == '@' {
                 return (1 + identifier(&s[1..]), META);
             }
-            if lang == "TOML" && ch == '[' {
-                let marker = if s.starts_with("[[") { "]]" } else { "]" };
+            if matches!(lang, "TOML" | "INI") && ch == '[' {
+                let marker = if lang == "TOML" && s.starts_with("[[") {
+                    "]]"
+                } else {
+                    "]"
+                };
+                let forbidden: &[char] = if lang == "TOML" {
+                    &['"', '\'', '#', '[']
+                } else {
+                    &['#', ';', '[']
+                };
                 if let Some(i) = s[marker.len()..].find(marker)
-                    && !s[marker.len()..marker.len() + i].contains(['"', '\'', '#', '['])
+                    && !s[marker.len()..marker.len() + i].contains(forbidden)
                 {
                     return (i + 2 * marker.len(), META);
+                }
+            }
+            if lang == "INI" && (ch.is_alphanumeric() || matches!(ch, '_' | '.' | '-')) {
+                let key_len = s
+                    .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '@')))
+                    .unwrap_or(s.len());
+                if s[key_len..].trim_start().starts_with('=') {
+                    return (key_len, META);
+                }
+            }
+            if lang == "Dockerfile" && ch.is_ascii_alphabetic() {
+                let len = identifier(s);
+                if dockerfile_instruction(&s[..len]) && s[len..].is_empty()
+                    || (dockerfile_instruction(&s[..len])
+                        && s[len..].starts_with(char::is_whitespace))
+                {
+                    return (len, KEYWORD);
                 }
             }
         }
@@ -276,18 +326,122 @@ fn number(s: &str) -> usize {
     i
 }
 
+fn dockerfile_instruction(word: &str) -> bool {
+    const INSTRUCTIONS: &[&str] = &[
+        "add",
+        "arg",
+        "cmd",
+        "copy",
+        "entrypoint",
+        "env",
+        "expose",
+        "from",
+        "healthcheck",
+        "label",
+        "maintainer",
+        "onbuild",
+        "run",
+        "shell",
+        "stopsignal",
+        "user",
+        "volume",
+        "workdir",
+    ];
+    INSTRUCTIONS.iter().any(|kw| kw.eq_ignore_ascii_case(word))
+}
+
 fn word_class(word: &str, after: &str, lang: &str) -> &'static str {
     if lang == "TOML" && after.starts_with(['=', '.'])
+        || lang == "INI" && after.starts_with('=')
         || matches!(lang, "YAML" | "CSS") && after.starts_with(':')
         || matches!(lang, "XML" | "HTML") && after.starts_with('=')
     {
         return META;
     }
-    if matches!(word, "true" | "false" | "null") {
+    if matches!(word, "true" | "false" | "null")
+        || matches!(lang, "INI" | "Nginx") && matches!(word, "yes" | "no" | "on" | "off")
+    {
         return KEYWORD;
     }
-    if matches!(lang, "TOML" | "JSON" | "YAML" | "CSS" | "XML" | "HTML") {
+    if matches!(
+        lang,
+        "TOML" | "INI" | "JSON" | "YAML" | "CSS" | "XML" | "HTML"
+    ) {
         return PLAIN;
+    }
+    if lang == "Dockerfile" {
+        return if word.eq_ignore_ascii_case("as") {
+            KEYWORD
+        } else {
+            PLAIN
+        };
+    }
+    if lang == "Nginx" {
+        const NGINX: &[&str] = &[
+            "access_log",
+            "add_header",
+            "alias",
+            "allow",
+            "client_max_body_size",
+            "default_type",
+            "deny",
+            "error_log",
+            "error_page",
+            "events",
+            "expires",
+            "fastcgi_param",
+            "fastcgi_pass",
+            "geo",
+            "gzip",
+            "gzip_types",
+            "http",
+            "if",
+            "include",
+            "index",
+            "internal",
+            "keepalive_timeout",
+            "limit_except",
+            "limit_req",
+            "limit_req_zone",
+            "listen",
+            "location",
+            "log_format",
+            "mail",
+            "map",
+            "proxy_buffering",
+            "proxy_connect_timeout",
+            "proxy_http_version",
+            "proxy_pass",
+            "proxy_read_timeout",
+            "proxy_send_timeout",
+            "proxy_set_header",
+            "return",
+            "rewrite",
+            "root",
+            "sendfile",
+            "server",
+            "server_name",
+            "server_tokens",
+            "set",
+            "ssl_certificate",
+            "ssl_certificate_key",
+            "ssl_ciphers",
+            "ssl_protocols",
+            "stream",
+            "tcp_nodelay",
+            "tcp_nopush",
+            "try_files",
+            "types",
+            "upstream",
+            "user",
+            "worker_connections",
+            "worker_processes",
+        ];
+        return if NGINX.contains(&word) {
+            KEYWORD
+        } else {
+            PLAIN
+        };
     }
     if lang == "SQL" {
         const SQL: &[&str] = &[
@@ -452,5 +606,39 @@ mod tests {
         assert_eq!(tokens(r#"{"x":"hi"}"#, "JSON")[1], (1..4, META));
         assert_eq!(tokens("def run():", "Python")[2], (4..7, FUNCTION));
         assert_eq!(tokens("SeLeCt x", "SQL")[0], (0..6, KEYWORD));
+    }
+
+    #[test]
+    fn devops_dialects_highlight_dockerfile_systemd_ini_nginx_and_shell_vars() {
+        for lang in ["Dockerfile", "INI", "Nginx", "Shell"] {
+            for line in [
+                "",
+                "  # 注释",
+                "KEY=\"val\" ${PORT}",
+                "server { listen 80; }",
+            ] {
+                check(line, lang);
+            }
+        }
+        let docker = "COPY --from=builder ${APP_DIR}/bin /usr/local/bin";
+        let spans = check(docker, "Dockerfile");
+        assert_eq!(spans[0], (0..4, KEYWORD));
+        assert!(spans.contains(&(5..11, META)));
+        assert!(spans.contains(&(20..30, META)));
+        assert_eq!(
+            tokens("FROM rust:1.100 AS builder", "Dockerfile")[0],
+            (0..4, KEYWORD)
+        );
+        assert!(tokens("FROM rust:1.100 AS builder", "Dockerfile").contains(&(16..18, KEYWORD)));
+
+        assert_eq!(tokens("[Service] ; unit", "INI")[0], (0..9, META));
+        assert_eq!(tokens("ExecStartPre=/bin/true", "INI")[0], (0..12, META));
+        assert_eq!(tokens("; disabled", "INI"), [(0..10, COMMENT)]);
+
+        let nginx = "proxy_set_header Host $host; # upstream";
+        let nx = check(nginx, "Nginx");
+        assert_eq!(nx[0], (0..16, KEYWORD));
+        assert!(nx.contains(&(22..27, META)));
+        assert!(nx.contains(&(29..39, COMMENT)));
     }
 }

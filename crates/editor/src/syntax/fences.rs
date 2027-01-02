@@ -51,6 +51,9 @@ impl Fence {
                 "toml" => "TOML",
                 "yaml" | "yml" => "YAML",
                 "bash" | "sh" | "shell" | "zsh" => "Shell",
+                "dockerfile" | "docker" | "containerfile" => "Dockerfile",
+                "ini" | "cfg" | "systemd" | "editorconfig" | "gitconfig" => "INI",
+                "nginx" | "nginxconf" => "Nginx",
                 _ => "Plain Text",
             }
         } else {

@@ -322,11 +322,13 @@ impl Document {
     }
 
     fn new(id: u64, raw: &str) -> Self {
-        Self::body(
+        let mut doc = Self::body(
             id,
             raw.strip_prefix('\u{feff}').unwrap_or(raw),
             raw.starts_with('\u{feff}'),
-        )
+        );
+        doc.language = detect_language(None, &doc.text).into();
+        doc
     }
 
     fn body(id: u64, raw: &str, bom: bool) -> Self {
@@ -409,12 +411,19 @@ impl Document {
     }
 
     pub fn set_path(&mut self, path: PathBuf) {
-        self.title = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        self.language = language(&path).into();
+        let raw_path = path.to_string_lossy();
+        let file_name = raw_path
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        self.title = file_name;
+        self.language = detect_language(Some(&path), &self.text).into();
         if let Some(search) = &self.search {
             self.title = search.title(Some(&path));
             self.language = "Search Result".into();
@@ -1096,14 +1105,117 @@ impl Tabs {
     }
 }
 
-pub fn language(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
+fn looks_like_nginx(text: &str) -> bool {
+    text.lines().take(64).any(|line| {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return false;
+        }
+        ["http", "events", "stream", "server", "upstream", "location"]
+            .iter()
+            .any(|kw| {
+                trimmed.strip_prefix(kw).is_some_and(|rest| {
+                    let rest = rest.trim_start();
+                    rest.starts_with('{')
+                        || (*kw == "location" || *kw == "upstream")
+                            && !rest.is_empty()
+                            && !rest.starts_with('=')
+                        || *kw == "location" && rest.starts_with('=') && rest.contains('{')
+                })
+            })
+            || trimmed.starts_with("worker_processes ")
+            || trimmed.starts_with("proxy_pass ")
+    })
+}
+
+fn shebang_language(text: &str) -> Option<&'static str> {
+    let first = text.lines().next()?.strip_prefix("#!")?.trim();
+    if first.is_empty() || first.len() > 256 {
+        return None;
+    }
+    let lower = first.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '\\'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.iter().any(|t| t.starts_with("python")) {
+        Some("Python")
+    } else if tokens
+        .iter()
+        .any(|t| matches!(*t, "node" | "nodejs" | "deno" | "bun"))
     {
+        Some("JavaScript")
+    } else if tokens
+        .iter()
+        .any(|t| matches!(*t, "sh" | "bash" | "zsh" | "ash" | "dash" | "ksh"))
+    {
+        Some("Shell")
+    } else {
+        None
+    }
+}
+
+/// Detect the syntax dialect from a local or remote path and optional buffer text
+/// (covering extensionless DevOps configs, Nginx `.conf` files, and `#!` shebangs).
+pub fn detect_language(path: Option<&Path>, text: &str) -> &'static str {
+    if let Some(path) = path {
+        let by_path = language(path);
+        if by_path == "INI"
+            && path
+                .to_string_lossy()
+                .rsplit(['/', '\\'])
+                .next()
+                .and_then(|name| name.rsplit_once('.'))
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("conf"))
+            && looks_like_nginx(text)
+        {
+            return "Nginx";
+        }
+        if by_path != "Plain Text" {
+            return by_path;
+        }
+    }
+    shebang_language(text).unwrap_or("Plain Text")
+}
+
+pub fn language(path: &Path) -> &'static str {
+    let full = path.to_string_lossy();
+    let lower_full = full.to_ascii_lowercase();
+    let name = lower_full
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(lower_full.as_str());
+    if matches!(name, "dockerfile" | "containerfile")
+        || name.starts_with("dockerfile.")
+        || name.starts_with("containerfile.")
+    {
+        return "Dockerfile";
+    }
+    if name == "nginx.conf" {
+        return "Nginx";
+    }
+    if matches!(
+        name,
+        "makefile"
+            | "gnumakefile"
+            | ".env"
+            | ".bashrc"
+            | ".bash_profile"
+            | ".zshrc"
+            | ".profile"
+            | ".shinit"
+    ) || name.starts_with(".env.")
+    {
+        return "Shell";
+    }
+    if matches!(name, ".gitconfig" | ".editorconfig" | ".npmrc") {
+        return "INI";
+    }
+    let ext = name
+        .rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map_or("", |(_, ext)| ext);
+    match ext {
         "rs" => "Rust",
         "js" | "mjs" | "cjs" => "JavaScript",
         "jsx" => "JSX",
@@ -1123,7 +1235,19 @@ pub fn language(path: &Path) -> &'static str {
         "cs" => "C#",
         "cpp" | "cc" | "cxx" | "hpp" | "hxx" => "C++",
         "java" => "Java",
-        "sh" | "bash" | "zsh" => "Shell",
+        "sh" | "bash" | "zsh" | "mk" => "Shell",
+        "dockerfile" | "containerfile" => "Dockerfile",
+        "nginx" | "vhost" => "Nginx",
+        "conf"
+            if lower_full.contains("/nginx/")
+                || lower_full.contains("\\nginx\\")
+                || lower_full.contains("sites-available")
+                || lower_full.contains("sites-enabled") =>
+        {
+            "Nginx"
+        }
+        "ini" | "cfg" | "conf" | "service" | "socket" | "timer" | "target" | "mount"
+        | "automount" | "path" | "slice" | "scope" | "network" | "netdev" | "link" => "INI",
         _ => "Plain Text",
     }
 }
