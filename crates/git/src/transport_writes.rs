@@ -316,15 +316,6 @@ impl CommandSpec {
         Ok(Self::read(args))
     }
 
-    pub fn stash_drop_index(index: usize) -> Self {
-        Self::read([
-            "stash",
-            "drop",
-            "--quiet",
-            &format!("refs/stash@{{{index}}}"),
-        ])
-    }
-
     pub fn stash_delete_single(expected_oid: &str) -> Result<Self, String> {
         validate_oid(expected_oid)?;
         Ok(Self::read([
@@ -620,6 +611,21 @@ pub fn delete_branch(
                 )
             })?;
     }
+    // update-ref checks the old OID but does not protect linked worktrees.
+    let listing = transport.execute(
+        root,
+        &CommandSpec::read(["worktree", "list", "--porcelain", "-z"]),
+    )?;
+    let branch = format!("branch {full_ref}");
+    if listing.is_empty() || listing.last() != Some(&0) {
+        return Err("Cannot verify checked-out branches.".into());
+    }
+    if listing
+        .split(|&b| b == 0)
+        .any(|field| field == branch.as_bytes())
+    {
+        return Err(format!("{branch_name} is checked out in a worktree."));
+    }
     transport.execute(
         root,
         &CommandSpec::delete_branch(branch_name, expected_oid)?,
@@ -715,17 +721,29 @@ fn verify_stash_entry(
     Ok(list.len())
 }
 
+// Git's index-based stash drop has no expected-OID guard. A concurrent push
+// can shift every index between list and drop. Only a sole entry has a CAS delete.
+fn require_single_stash(
+    transport: &impl GitTransport,
+    root: &Path,
+    entry: &StashEntry,
+) -> Result<(), String> {
+    if verify_stash_entry(transport, root, entry)? != 1 || entry.index != 0 {
+        return Err(
+            "Cannot atomically drop one of multiple stashes. Use Apply to keep the stack intact."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn drop_verified_stash(
     transport: &impl GitTransport,
     root: &Path,
     entry: &StashEntry,
 ) -> Result<(), String> {
-    let total = verify_stash_entry(transport, root, entry)?;
-    if total == 1 && entry.index == 0 {
-        transport.execute(root, &CommandSpec::stash_delete_single(&entry.oid)?)?;
-    } else {
-        transport.execute(root, &CommandSpec::stash_drop_index(entry.index))?;
-    }
+    require_single_stash(transport, root, entry)?;
+    transport.execute(root, &CommandSpec::stash_delete_single(&entry.oid)?)?;
     Ok(())
 }
 
@@ -806,7 +824,7 @@ pub fn stash_apply(
     finish_sequencer_step(transport, root, outcome)
 }
 
-/// Apply `entry` (`--index`) and drop it only if the apply succeeded cleanly and
+/// Apply a sole `entry` (`--index`) and drop it only if the apply succeeded cleanly and
 /// `stash@{entry.index}` still resolves to `entry.oid`.
 pub fn stash_pop(
     transport: &impl GitTransport,
@@ -814,6 +832,7 @@ pub fn stash_pop(
     expected_head: &str,
     entry: &StashEntry,
 ) -> Result<Status, String> {
+    require_single_stash(transport, root, entry)?;
     let applied = stash_apply(transport, root, expected_head, entry)?;
     if applied.changes.iter().any(|c| c.kind == 'U') {
         return Ok(applied);
@@ -822,7 +841,7 @@ pub fn stash_pop(
     status(transport, root)
 }
 
-/// Drop `entry` over `transport` after verifying `stash@{entry.index}` still matches `entry`.
+/// Drop a sole `entry` over `transport` after verifying `stash@{entry.index}` still matches `entry`.
 /// When `entry` is the sole stash entry, `refs/stash` is removed atomically with expected-OID CAS.
 pub fn stash_drop(
     transport: &impl GitTransport,
