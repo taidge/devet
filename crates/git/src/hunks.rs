@@ -11,6 +11,7 @@ pub(super) struct Snapshot {
     raw: Vec<u8>,
 }
 
+#[derive(Clone, Debug)]
 pub struct Hunk {
     source: Arc<Snapshot>,
     line: usize,
@@ -50,15 +51,19 @@ pub(super) fn snapshot(now: Status, change: &Change, raw: Vec<u8>) -> Option<Arc
 }
 
 impl Patch {
-    pub fn hunk_job(&self, id: u64, line: usize) -> Result<Job, String> {
+    pub fn hunk(&self, id: u64, line: usize) -> Result<Hunk, String> {
         let source = self.source.as_ref().ok_or("This comparison is read-only")?;
         if self.lines.get(line).and_then(|l| l.hunk) != Some((id, source.change.group)) {
             return Err("This diff has changed. Select the hunk again.".into());
         }
-        Ok(Job::Hunk(Hunk {
+        Ok(Hunk {
             source: source.clone(),
             line,
-        }))
+        })
+    }
+
+    pub fn hunk_job(&self, id: u64, line: usize) -> Result<Job, String> {
+        self.hunk(id, line).map(Job::Hunk)
     }
 }
 
@@ -67,15 +72,31 @@ impl Hunk {
         self.source.change.group == Group::Staged
     }
 
+    pub fn change(&self) -> &Change {
+        &self.source.change
+    }
+
+    /// Extract the coordinate-pinned unified diff payload for `git apply --cached`.
+    pub fn patch_bytes(&self) -> Result<Vec<u8>, String> {
+        if self.source.change.group == Group::Untracked {
+            return Err("Untracked files are staged as complete files".into());
+        }
+        extract(&self.source.raw, self.line, self.reverse())
+    }
+
+    pub(crate) fn matches_snapshot(&self, root: &Path, now: &Status, raw: &[u8]) -> bool {
+        root == self.source.root
+            && now.branch == self.source.branch
+            && now.head == self.source.head
+            && now.changes.contains(&self.source.change)
+            && raw == self.source.raw
+    }
+
     pub(super) fn apply(&self, root: &Path) -> Result<(), String> {
         let s = &self.source;
         let now = status(root)?;
-        if root != s.root
-            || now.branch != s.branch
-            || now.head != s.head
-            || !now.changes.contains(&s.change)
-            || raw_diff(root, &s.change)? != s.raw
-        {
+        let current = raw_diff(root, &s.change)?;
+        if !self.matches_snapshot(root, &now, &current) {
             return Err("File or index changed. Review the refreshed diff before retrying.".into());
         }
         if s.change.group == Group::Untracked {
@@ -84,7 +105,7 @@ impl Hunk {
             output(command(root).args(["add", "--"]).arg(&s.change.path), false)?;
             return Ok(());
         }
-        let bytes = extract(&s.raw, self.line, self.reverse())?;
+        let bytes = self.patch_bytes()?;
         let mut cmd = command(root);
         cmd.args(["apply", "--cached", "--whitespace=nowarn"]);
         if self.reverse() {

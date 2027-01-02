@@ -19,6 +19,7 @@ mod rebase_start;
 pub mod repositories;
 pub mod stash;
 mod stash_preview;
+pub mod transport;
 pub mod tree;
 pub use folder::FolderPlan;
 
@@ -832,8 +833,13 @@ fn live_patch(
         return Err("The file changed. Refresh Source Control.".into());
     }
     let data = raw_diff(root, change)?;
-    let mut patch = parse_patch(&String::from_utf8_lossy(&data));
-    patch.source = hunks::snapshot(now, change, data);
+    Ok(parse_editable_patch(id, now, change, data))
+}
+
+/// Parse a raw unified diff and attach hunk-staging handles validated against `status`.
+pub fn parse_editable_patch(id: u64, status: Status, change: &Change, raw: Vec<u8>) -> Patch {
+    let mut patch = parse_patch(&String::from_utf8_lossy(&raw));
+    patch.source = hunks::snapshot(status, change, raw);
     if patch.source.is_some() {
         // Never silently stage a hunk cut off by the preview cap.
         let mut complete = patch.lines.len() <= PREVIEW_LINES;
@@ -846,7 +852,7 @@ fn live_patch(
             }
         }
     }
-    Ok(patch)
+    patch
 }
 
 fn raw_diff(root: &Path, change: &Change) -> Result<Vec<u8>, String> {
