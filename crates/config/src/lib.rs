@@ -2,6 +2,7 @@
 use serde_json::Value;
 pub mod debug;
 pub mod keys;
+pub mod lsp;
 pub mod settings;
 pub mod theme;
 use std::path::{Path, PathBuf};
