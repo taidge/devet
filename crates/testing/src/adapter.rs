@@ -1,6 +1,7 @@
 //! Multi-language `TestAdapter` abstraction with passive static source
 //! discovery, flag-injection-safe `devet_tasks::Plan` construction, and
-//! structured output tracking for Go (`go test -json`) and Python (`pytest`).
+//! structured output tracking for Go (`go test -json`), Python (`pytest`),
+//! and JavaScript / TypeScript (`vitest`).
 //!
 //! Like Devet's Rust test scanner, workspace discovery never invokes external
 //! compilers, `go list`, or `pytest --collect-only`, preventing untrusted
@@ -38,6 +39,7 @@ pub enum TestFramework {
     Cargo,
     GoTest,
     Pytest,
+    Vitest,
 }
 
 impl TestFramework {
@@ -46,6 +48,7 @@ impl TestFramework {
             Self::Cargo => "cargo test",
             Self::GoTest => "go test",
             Self::Pytest => "pytest",
+            Self::Vitest => "vitest",
         }
     }
 }
@@ -95,7 +98,7 @@ pub trait TestAdapter: Send + Sync {
     ) -> Result<(Plan, Box<dyn SuiteStreamTracker>), String>;
 }
 
-/// Discover tests across all built-in multi-language adapters (`GoTestAdapter`, `PytestAdapter`).
+/// Discover tests across all built-in multi-language adapters (`GoTestAdapter`, `PytestAdapter`, `VitestAdapter`).
 pub fn discover_polyglot(root: &Path) -> Result<Vec<SuiteCase>, String> {
     let mut all = GoTestAdapter.discover_workspace(root)?;
     let remaining = MAX_DISCOVERED_CASES.saturating_sub(all.len());
@@ -103,6 +106,12 @@ pub fn discover_polyglot(root: &Path) -> Result<Vec<SuiteCase>, String> {
         let mut py = PytestAdapter.discover_workspace(root)?;
         py.truncate(remaining);
         all.extend(py);
+    }
+    let remaining = MAX_DISCOVERED_CASES.saturating_sub(all.len());
+    if remaining > 0 {
+        let mut js = VitestAdapter.discover_workspace(root)?;
+        js.truncate(remaining);
+        all.extend(js);
     }
     Ok(all)
 }
@@ -1114,6 +1123,1004 @@ impl TestAdapter for PytestAdapter {
     }
 }
 
+// ============================================================================
+// JavaScript / TypeScript (`vitest`) Adapter
+// ============================================================================
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VitestAdapter;
+
+const VITEST_CONFIG_NAMES: &[&str] = &[
+    "vitest.config.ts",
+    "vitest.config.mts",
+    "vitest.config.cts",
+    "vitest.config.js",
+    "vitest.config.mjs",
+    "vitest.config.cjs",
+];
+
+fn is_vitest_test_filename(name: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        ".test.ts",
+        ".test.tsx",
+        ".test.js",
+        ".test.jsx",
+        ".test.mts",
+        ".test.cts",
+        ".test.mjs",
+        ".test.cjs",
+        ".spec.ts",
+        ".spec.tsx",
+        ".spec.js",
+        ".spec.jsx",
+        ".spec.mts",
+        ".spec.cts",
+        ".spec.mjs",
+        ".spec.cjs",
+    ];
+    SUFFIXES.iter().any(|s| name.ends_with(s))
+}
+
+fn nearest_vitest_scope_dir(canonical_root: &Path, file: &Path) -> Option<PathBuf> {
+    let mut cur = file.parent()?;
+    while cur.starts_with(canonical_root) {
+        if cur.join("package.json").is_file()
+            || VITEST_CONFIG_NAMES
+                .iter()
+                .any(|cfg| cur.join(cfg).is_file())
+        {
+            return Some(cur.to_path_buf());
+        }
+        if cur == canonical_root {
+            break;
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+fn is_valid_vitest_symbol(symbol: &str) -> bool {
+    !symbol.trim().is_empty() && symbol.len() <= 512 && !symbol.chars().any(char::is_control)
+}
+
+#[derive(Clone, Debug)]
+enum JsTok {
+    Ident(String, usize),
+    Str(String),
+    TemplateExpr,
+    Punct(char),
+}
+
+fn is_js_ident_start(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphabetic()
+}
+
+fn is_js_ident_continue(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphanumeric()
+}
+
+fn prev_allows_regex(prev: Option<&JsTok>) -> bool {
+    match prev {
+        None | Some(JsTok::TemplateExpr) => true,
+        Some(JsTok::Punct(ch)) => matches!(
+            ch,
+            '(' | ','
+                | '='
+                | ':'
+                | '['
+                | '!'
+                | '&'
+                | '|'
+                | '?'
+                | '{'
+                | '}'
+                | ';'
+                | '+'
+                | '-'
+                | '*'
+                | '%'
+                | '^'
+                | '~'
+                | '<'
+                | '>'
+        ),
+        Some(JsTok::Ident(kw, _)) => matches!(
+            kw.as_str(),
+            "return"
+                | "throw"
+                | "case"
+                | "typeof"
+                | "void"
+                | "delete"
+                | "in"
+                | "of"
+                | "instanceof"
+                | "yield"
+                | "await"
+        ),
+        Some(JsTok::Str(_)) => false,
+    }
+}
+
+fn unescape_js_char(ch: char) -> char {
+    match ch {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        other => other,
+    }
+}
+
+/// Lex JS/TS source into identifier, static-string, and punctuation tokens with
+/// 1-based line numbers while skipping comments, regex literals, and interpolated
+/// template literals (`${...}` brace-balanced).
+fn lex_js_tokens(source: &str) -> Vec<JsTok> {
+    let mut tokens = Vec::new();
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    // Stack of brace depths active inside `${ ... }` template interpolations.
+    let mut tpl_stack: Vec<usize> = Vec::new();
+
+    let resume_template = |src: &str,
+                           mut pos: usize,
+                           ln: &mut usize,
+                           stack: &mut Vec<usize>,
+                           out: &mut Vec<JsTok>| {
+        let b = src.as_bytes();
+        while pos < b.len() {
+            if b[pos] == b'\\' {
+                if pos + 1 < b.len() && b[pos + 1] == b'\n' {
+                    *ln += 1;
+                }
+                pos = (pos + 2).min(b.len());
+            } else if b[pos] == b'`' {
+                pos += 1;
+                out.push(JsTok::TemplateExpr);
+                return pos;
+            } else if b[pos] == b'$' && b.get(pos + 1) == Some(&b'{') {
+                stack.push(0);
+                return pos + 2;
+            } else {
+                if b[pos] == b'\n' {
+                    *ln += 1;
+                }
+                let ch = src[pos..].chars().next().unwrap();
+                pos += ch.len_utf8();
+            }
+        }
+        pos
+    };
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b'/' && prev_allows_regex(tokens.last()) {
+            let mut j = i + 1;
+            let mut in_class = false;
+            let mut closed = false;
+            while j < bytes.len() && bytes[j] != b'\n' {
+                if bytes[j] == b'\\' {
+                    j = (j + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[j] == b'[' {
+                    in_class = true;
+                } else if bytes[j] == b']' {
+                    in_class = false;
+                } else if bytes[j] == b'/' && !in_class {
+                    closed = true;
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                        j += 1;
+                    }
+                    break;
+                }
+                let ch = source[j..].chars().next().unwrap();
+                j += ch.len_utf8();
+            }
+            if closed {
+                tokens.push(JsTok::TemplateExpr);
+                i = j;
+                continue;
+            }
+        }
+        if b == b'\'' || b == b'"' {
+            let quote = b;
+            i += 1;
+            let mut val = String::new();
+            while i < bytes.len() && bytes[i] != quote && bytes[i] != b'\n' {
+                if bytes[i] == b'\\' {
+                    i += 1;
+                    if i < bytes.len() {
+                        let ch = source[i..].chars().next().unwrap();
+                        if ch == '\n' {
+                            line += 1;
+                        } else {
+                            val.push(unescape_js_char(ch));
+                        }
+                        i += ch.len_utf8();
+                    }
+                } else {
+                    let ch = source[i..].chars().next().unwrap();
+                    val.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            if i < bytes.len() && bytes[i] == quote {
+                i += 1;
+            }
+            tokens.push(JsTok::Str(val));
+            continue;
+        }
+        if b == b'`' {
+            i += 1;
+            let mut val = String::new();
+            let mut plain = true;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 1;
+                    if i < bytes.len() {
+                        let ch = source[i..].chars().next().unwrap();
+                        if ch == '\n' {
+                            line += 1;
+                        } else {
+                            val.push(unescape_js_char(ch));
+                        }
+                        i += ch.len_utf8();
+                    }
+                } else if bytes[i] == b'`' {
+                    i += 1;
+                    break;
+                } else if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'{') {
+                    plain = false;
+                    tpl_stack.push(0);
+                    i += 2;
+                    break;
+                } else {
+                    let ch = source[i..].chars().next().unwrap();
+                    if ch == '\n' {
+                        line += 1;
+                    }
+                    val.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            if plain {
+                tokens.push(JsTok::Str(val));
+            } else {
+                tokens.push(JsTok::TemplateExpr);
+            }
+            continue;
+        }
+        if b == b'{' {
+            if let Some(depth) = tpl_stack.last_mut() {
+                *depth += 1;
+            }
+            tokens.push(JsTok::Punct('{'));
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            if let Some(depth) = tpl_stack.last_mut() {
+                if *depth == 0 {
+                    tpl_stack.pop();
+                    i = resume_template(source, i + 1, &mut line, &mut tpl_stack, &mut tokens);
+                    continue;
+                }
+                *depth -= 1;
+            }
+            tokens.push(JsTok::Punct('}'));
+            i += 1;
+            continue;
+        }
+        let ch = source[i..].chars().next().unwrap();
+        if is_js_ident_start(ch) {
+            let start = i;
+            let start_line = line;
+            i += ch.len_utf8();
+            while i < bytes.len() {
+                let c = source[i..].chars().next().unwrap();
+                if is_js_ident_continue(c) {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            tokens.push(JsTok::Ident(source[start..i].to_owned(), start_line));
+        } else {
+            tokens.push(JsTok::Punct(ch));
+            i += ch.len_utf8();
+        }
+    }
+    tokens
+}
+
+fn skip_balanced_parens(tokens: &[JsTok], mut idx: usize) -> Option<usize> {
+    if !matches!(tokens.get(idx), Some(JsTok::Punct('('))) {
+        return None;
+    }
+    let mut depth = 0usize;
+    while idx < tokens.len() {
+        match tokens[idx] {
+            JsTok::Punct('(') => depth += 1,
+            JsTok::Punct(')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx + 1);
+                }
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    None
+}
+
+const VITEST_MODIFIERS: &[&str] = &[
+    "only",
+    "skip",
+    "todo",
+    "concurrent",
+    "sequential",
+    "shuffle",
+    "fails",
+    "each",
+];
+
+pub fn discover_vitest_source(
+    canonical_root: &Path,
+    scope_dir: &Path,
+    file_path: &Path,
+    source: &str,
+) -> Vec<SuiteCase> {
+    let tokens = lex_js_tokens(source);
+    let mut cases = Vec::new();
+    let mut brace_depth = 0usize;
+    let mut active_suites: Vec<(usize, String)> = Vec::new();
+    // `(paren_depth_at_call, suite_title)` waiting for callback `{`.
+    let mut pending_suite: Option<(usize, String)> = None;
+    let mut paren_depth = 0usize;
+
+    let mut i = 0usize;
+    while i < tokens.len() {
+        match &tokens[i] {
+            JsTok::Punct('(') => {
+                paren_depth += 1;
+                i += 1;
+                continue;
+            }
+            JsTok::Punct(')') => {
+                paren_depth = paren_depth.saturating_sub(1);
+                if let Some((call_paren, _)) = &pending_suite
+                    && paren_depth < *call_paren
+                {
+                    pending_suite = None;
+                }
+                i += 1;
+                continue;
+            }
+            JsTok::Punct('{') => {
+                brace_depth += 1;
+                if let Some((_, title)) = pending_suite.take() {
+                    active_suites.push((brace_depth, title));
+                }
+                i += 1;
+                continue;
+            }
+            JsTok::Punct('}') => {
+                while active_suites
+                    .last()
+                    .is_some_and(|(enter_depth, _)| *enter_depth == brace_depth)
+                {
+                    active_suites.pop();
+                }
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+
+        // Reject member calls such as `myRegex.test("input")` (`i > 0` preceded by `.`).
+        let preceded_by_dot = i > 0 && matches!(tokens[i - 1], JsTok::Punct('.'));
+        let JsTok::Ident(root_name, decl_line) = &tokens[i] else {
+            i += 1;
+            continue;
+        };
+        let is_suite = matches!(root_name.as_str(), "describe" | "suite");
+        let is_test = matches!(root_name.as_str(), "it" | "test");
+        if preceded_by_dot || (!is_suite && !is_test) {
+            i += 1;
+            continue;
+        }
+
+        // Walk optional Vitest modifier chain (`.only`, `.concurrent`, `.each(...)`, etc.).
+        let mut cursor = i + 1;
+        let mut valid_chain = true;
+        while matches!(tokens.get(cursor), Some(JsTok::Punct('.'))) {
+            let Some(JsTok::Ident(mod_name, _)) = tokens.get(cursor + 1) else {
+                valid_chain = false;
+                break;
+            };
+            if !VITEST_MODIFIERS.contains(&mod_name.as_str()) {
+                valid_chain = false;
+                break;
+            }
+            cursor += 2;
+            if mod_name == "each" {
+                if matches!(tokens.get(cursor), Some(JsTok::Punct('('))) {
+                    let Some(after_each) = skip_balanced_parens(&tokens, cursor) else {
+                        valid_chain = false;
+                        break;
+                    };
+                    cursor = after_each;
+                } else if matches!(
+                    tokens.get(cursor),
+                    Some(JsTok::Str(_) | JsTok::TemplateExpr)
+                ) {
+                    cursor += 1;
+                }
+            }
+        }
+
+        if valid_chain
+            && matches!(tokens.get(cursor), Some(JsTok::Punct('(')))
+            && let Some(JsTok::Str(raw_title)) = tokens.get(cursor + 1)
+        {
+            let clean_title = raw_title.trim();
+            if is_valid_vitest_symbol(clean_title) {
+                if is_suite {
+                    paren_depth += 1;
+                    pending_suite = Some((paren_depth, clean_title.to_owned()));
+                    i = cursor + 2;
+                    continue;
+                }
+                let mut parts: Vec<&str> = active_suites.iter().map(|(_, s)| s.as_str()).collect();
+                parts.push(clean_title);
+                let symbol = parts.join(" > ");
+                if is_valid_vitest_symbol(&symbol) {
+                    cases.push(SuiteCase {
+                        framework: TestFramework::Vitest,
+                        symbol,
+                        path: file_path.to_path_buf(),
+                        line: *decl_line,
+                        scope_dir: scope_dir.to_path_buf(),
+                        root: canonical_root.to_path_buf(),
+                    });
+                }
+            }
+        }
+        i += 1;
+    }
+    cases
+}
+
+/// Convert a Vitest test symbol (possibly containing `it.each` printf/object placeholders
+/// such as `%i`, `%s`, `%d`, `%f`, `%j`, `%o`, `%p`, `%#`, `%%`, or `$prop`) into an
+/// unanchored regex fragment safe for `--testNamePattern` and result matching.
+fn vitest_symbol_pattern(symbol: &str, separator: &str) -> String {
+    let mut out = String::new();
+    let segments: Vec<&str> = symbol.split(" > ").collect();
+    for (seg_idx, seg) in segments.iter().enumerate() {
+        if seg_idx > 0 {
+            out.push_str(&regex::escape(separator));
+        }
+        let chars: Vec<char> = seg.chars().collect();
+        let mut k = 0usize;
+        while k < chars.len() {
+            if chars[k] == '%' && k + 1 < chars.len() {
+                match chars[k + 1] {
+                    '%' => {
+                        out.push('%');
+                        k += 2;
+                        continue;
+                    }
+                    's' | 'd' | 'i' | 'f' | 'j' | 'o' | 'p' | '#' | '$' => {
+                        out.push_str(".+?");
+                        k += 2;
+                        continue;
+                    }
+                    _ => {}
+                }
+            } else if chars[k] == '$'
+                && chars
+                    .get(k + 1)
+                    .is_some_and(|&c| c == '_' || c.is_ascii_alphabetic())
+            {
+                k += 2;
+                while chars
+                    .get(k)
+                    .is_some_and(|&c| c == '_' || c == '.' || c.is_ascii_alphanumeric())
+                {
+                    k += 1;
+                }
+                out.push_str(".+?");
+                continue;
+            }
+            let mut ch_buf = [0u8; 4];
+            out.push_str(&regex::escape(chars[k].encode_utf8(&mut ch_buf)));
+            k += 1;
+        }
+    }
+    out
+}
+
+struct VitestMatcher {
+    case_index: usize,
+    exact_symbol: String,
+    pattern: regex::Regex,
+}
+
+struct VitestStep {
+    scope_dir: PathBuf,
+    files: BTreeMap<PathBuf, Vec<VitestMatcher>>,
+    buffer: String,
+    parsed: bool,
+}
+
+struct VitestTracker {
+    canonical_root: PathBuf,
+    steps: Vec<VitestStep>,
+    instances: Vec<BTreeMap<String, State>>,
+    outcomes: Vec<Outcome>,
+}
+
+const MAX_VITEST_JSON_BUFFER: usize = 16 * 1024 * 1024;
+
+impl VitestTracker {
+    fn record_instance(&mut self, case_index: usize, instance_key: &str, next: State) {
+        let map = &mut self.instances[case_index];
+        let slot = map.entry(instance_key.to_owned()).or_insert(State::Queued);
+        *slot = merge_state(*slot, next);
+        self.outcomes[case_index].state = map.values().copied().fold(State::Queued, merge_state);
+    }
+
+    fn resolve_result_file(&self, scope_dir: &Path, raw_name: &str) -> Option<PathBuf> {
+        let p = Path::new(raw_name.trim());
+        let candidate = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            scope_dir.join(p)
+        };
+        let canon = dunce::canonicalize(candidate).ok()?;
+        canon.starts_with(&self.canonical_root).then_some(canon)
+    }
+
+    fn extract_failure_location(
+        &self,
+        scope_dir: &Path,
+        msg: &str,
+    ) -> Option<(PathBuf, usize, usize)> {
+        for raw_line in msg.lines() {
+            let trimmed = raw_line.trim();
+            let Some(after_at) = trimmed.strip_prefix("at ") else {
+                continue;
+            };
+            let target = after_at
+                .rsplit_once('(')
+                .and_then(|(_, inside)| inside.strip_suffix(')'))
+                .unwrap_or(after_at)
+                .trim();
+            // Parse trailing `:line:col` without breaking on Windows `C:\...` drive prefix.
+            let Some((before_col, col_str)) = target.rsplit_once(':') else {
+                continue;
+            };
+            let Some((file_str, line_str)) = before_col.rsplit_once(':') else {
+                continue;
+            };
+            let Ok(line_no) = line_str.parse::<usize>() else {
+                continue;
+            };
+            let Ok(col_no) = col_str.parse::<usize>() else {
+                continue;
+            };
+            if line_no == 0 {
+                continue;
+            }
+            if let Some(canon) = self.resolve_result_file(scope_dir, file_str) {
+                return Some((canon, line_no, col_no.max(1)));
+            }
+        }
+        None
+    }
+
+    fn try_parse_step_json(&mut self, step: usize) -> bool {
+        let Some(step_state) = self.steps.get(step) else {
+            return false;
+        };
+        if step_state.parsed {
+            return true;
+        }
+        let buf = &step_state.buffer;
+        let mut search_from = 0usize;
+        let mut parsed_val = None;
+        while let Some(rel_open) = buf[search_from..].find('{') {
+            let pos = search_from + rel_open;
+            if let Ok(v) = serde_json::from_str::<Value>(&buf[pos..])
+                && v.get("testResults").and_then(Value::as_array).is_some()
+            {
+                parsed_val = Some(v);
+                break;
+            }
+            search_from = pos + 1;
+        }
+        let Some(doc) = parsed_val else {
+            return false;
+        };
+
+        let scope_dir = self.steps[step].scope_dir.clone();
+        let mut updates: Vec<(
+            usize,
+            String,
+            State,
+            Option<(PathBuf, usize, usize)>,
+            Vec<String>,
+        )> = Vec::new();
+
+        if let Some(test_results) = doc["testResults"].as_array() {
+            for suite in test_results {
+                let Some(raw_file) = suite["name"].as_str() else {
+                    continue;
+                };
+                let Some(canon_file) = self.resolve_result_file(&scope_dir, raw_file) else {
+                    continue;
+                };
+                let Some(matchers) = self.steps[step].files.get(&canon_file) else {
+                    continue;
+                };
+                if let Some(assertions) = suite["assertionResults"].as_array() {
+                    for (ord, item) in assertions.iter().enumerate() {
+                        let title = item["title"].as_str().unwrap_or_default().trim();
+                        if title.is_empty() {
+                            continue;
+                        }
+                        let mut parts: Vec<&str> = item["ancestorTitles"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        parts.push(title);
+                        let full_symbol = parts.join(" > ");
+
+                        let next_state = match item["status"].as_str().unwrap_or_default() {
+                            "passed" => State::Passed,
+                            "failed" => State::Failed,
+                            "skipped" | "pending" | "todo" | "disabled" => State::Skipped,
+                            _ => continue,
+                        };
+                        let failures: Vec<String> = item["failureMessages"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let loc = failures
+                            .iter()
+                            .find_map(|m| self.extract_failure_location(&scope_dir, m));
+
+                        let matched_indices: Vec<usize> = {
+                            let exact: Vec<usize> = matchers
+                                .iter()
+                                .filter(|m| m.exact_symbol == full_symbol)
+                                .map(|m| m.case_index)
+                                .collect();
+                            if !exact.is_empty() {
+                                exact
+                            } else {
+                                matchers
+                                    .iter()
+                                    .filter(|m| m.pattern.is_match(&full_symbol))
+                                    .map(|m| m.case_index)
+                                    .collect()
+                            }
+                        };
+                        let instance_key = format!("{ord}:{full_symbol}");
+                        for idx in matched_indices {
+                            updates.push((
+                                idx,
+                                instance_key.clone(),
+                                next_state,
+                                loc.clone(),
+                                failures.clone(),
+                            ));
+                        }
+                    }
+                } else if suite["status"].as_str() == Some("failed") {
+                    let msg = suite["message"].as_str().unwrap_or("Vitest suite failed");
+                    let indices: Vec<usize> = matchers.iter().map(|m| m.case_index).collect();
+                    for idx in indices {
+                        updates.push((
+                            idx,
+                            "__suite__".into(),
+                            State::Errored,
+                            self.extract_failure_location(&scope_dir, msg),
+                            vec![msg.to_owned()],
+                        ));
+                    }
+                }
+            }
+        }
+
+        for (idx, instance_key, next_state, loc, msgs) in updates {
+            self.record_instance(idx, &instance_key, next_state);
+            if matches!(next_state, State::Failed | State::Errored) {
+                if self.outcomes[idx].location.is_none() && loc.is_some() {
+                    self.outcomes[idx].location = loc;
+                }
+                for m in msgs {
+                    for line in m.lines() {
+                        append_bounded(&mut self.outcomes[idx].message, line);
+                    }
+                }
+            }
+        }
+        self.steps[step].parsed = true;
+        self.steps[step].buffer.clear();
+        true
+    }
+}
+
+impl SuiteStreamTracker for VitestTracker {
+    fn observe_line(&mut self, step: usize, line: &str) {
+        let Some(step_state) = self.steps.get_mut(step) else {
+            return;
+        };
+        if step_state.parsed || step_state.buffer.len() >= MAX_VITEST_JSON_BUFFER {
+            return;
+        }
+        let clean = line.trim_end_matches(['\r', '\n']);
+        let remaining = MAX_VITEST_JSON_BUFFER.saturating_sub(step_state.buffer.len() + 1);
+        if remaining == 0 {
+            return;
+        }
+        if !step_state.buffer.is_empty() {
+            step_state.buffer.push('\n');
+        }
+        let end = clean.floor_char_boundary(remaining);
+        step_state.buffer.push_str(&clean[..end]);
+        if clean.trim_end().ends_with('}') && step_state.buffer.contains("\"testResults\"") {
+            let _ = self.try_parse_step_json(step);
+        }
+    }
+
+    fn finish_step(&mut self, step: usize, exit_success: bool) {
+        let _ = self.try_parse_step_json(step);
+        let Some(step_state) = self.steps.get(step) else {
+            return;
+        };
+        let all_indices: Vec<usize> = step_state
+            .files
+            .values()
+            .flatten()
+            .map(|m| m.case_index)
+            .collect();
+        for idx in all_indices {
+            if matches!(self.outcomes[idx].state, State::Queued | State::Running) {
+                self.outcomes[idx].state = if exit_success {
+                    State::Skipped
+                } else {
+                    State::Errored
+                };
+            }
+        }
+    }
+
+    fn results(&self) -> &[Outcome] {
+        &self.outcomes
+    }
+}
+
+impl TestAdapter for VitestAdapter {
+    fn framework(&self) -> TestFramework {
+        TestFramework::Vitest
+    }
+
+    fn discover_workspace(&self, root: &Path) -> Result<Vec<SuiteCase>, String> {
+        let canonical_root = canonical_workspace_root(root)?;
+        let files = walk_regular_files(&canonical_root, |_, name| is_vitest_test_filename(name))?;
+        let mut cases = Vec::new();
+        for file in files {
+            let Some(scope_dir) = nearest_vitest_scope_dir(&canonical_root, &file) else {
+                continue;
+            };
+            let Ok(source) = fs::read_to_string(&file) else {
+                continue;
+            };
+            for case in discover_vitest_source(&canonical_root, &scope_dir, &file, &source) {
+                cases.push(case);
+                if cases.len() >= MAX_DISCOVERED_CASES {
+                    return Ok(cases);
+                }
+            }
+        }
+        Ok(cases)
+    }
+
+    fn plan_and_track(
+        &self,
+        root: &Path,
+        cases: &[SuiteCase],
+    ) -> Result<(Plan, Box<dyn SuiteStreamTracker>), String> {
+        if cases.is_empty() {
+            return Err("Select a Vitest test to run".into());
+        }
+        let canonical_root = canonical_workspace_root(root)?;
+        // Each CLI pattern applies to every selected file. Keep unrelated selections
+        // in separate invocations so a title in one file cannot select tests in another.
+        struct Batch {
+            scope: PathBuf,
+            file: PathBuf,
+            filter: String,
+            matchers: Vec<VitestMatcher>,
+            patterns: Vec<String>,
+            used: usize,
+        }
+        let mut batches: Vec<Batch> = Vec::new();
+
+        for (idx, case) in cases.iter().enumerate() {
+            if case.framework != TestFramework::Vitest
+                || case.root != canonical_root
+                || !is_valid_vitest_symbol(&case.symbol)
+            {
+                return Err("Invalid or stale Vitest selection. Refresh tests.".into());
+            }
+            let canon_file = dunce::canonicalize(&case.path)
+                .map_err(|_| "Stale Vitest file. Refresh tests.".to_owned())?;
+            let canon_scope = dunce::canonicalize(&case.scope_dir)
+                .map_err(|_| "Stale Vitest project root. Refresh tests.".to_owned())?;
+            if !canon_file.starts_with(&canonical_root)
+                || !canon_scope.starts_with(&canonical_root)
+                || !canon_file.starts_with(&canon_scope)
+                || !is_vitest_test_filename(
+                    canon_file
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or_default(),
+                )
+            {
+                return Err("Vitest file is outside the workspace".into());
+            }
+            let rel_file = rel_forward_slash(&canon_scope, &canon_file)?;
+            // Vitest concatenates `ancestorTitles` + `title` with `" "` in `--testNamePattern`,
+            // whereas our display/matcher symbol joins with `" > "`.
+            let cli_frag = vitest_symbol_pattern(&case.symbol, " ");
+            let match_regex =
+                regex::Regex::new(&format!("^{}$", vitest_symbol_pattern(&case.symbol, " > ")))
+                    .map_err(|e| format!("Invalid Vitest pattern: {e}"))?;
+            let units = cli_frag.len() + 1;
+            let filter = format!("./{rel_file}");
+            if filter.len() + units > MAX_ARG_UNITS {
+                return Err("Vitest selection exceeds the command length limit".into());
+            }
+            let pos = batches
+                .iter()
+                .position(|b| {
+                    b.scope == canon_scope
+                        && b.file == canon_file
+                        && b.used + units <= MAX_ARG_UNITS
+                })
+                .unwrap_or_else(|| {
+                    batches.push(Batch {
+                        scope: canon_scope,
+                        file: canon_file,
+                        used: filter.len(),
+                        filter,
+                        matchers: Vec::new(),
+                        patterns: Vec::new(),
+                    });
+                    batches.len() - 1
+                });
+            let batch = &mut batches[pos];
+            if !batch.patterns.contains(&cli_frag) {
+                batch.used += units;
+                batch.patterns.push(cli_frag);
+            }
+            batch.matchers.push(VitestMatcher {
+                case_index: idx,
+                exact_symbol: case.symbol.clone(),
+                pattern: match_regex,
+            });
+        }
+
+        let npx_prog = if cfg!(windows) { "npx.cmd" } else { "npx" };
+        let mut plan_steps = Vec::with_capacity(batches.len());
+        let mut tracker_steps = Vec::with_capacity(batches.len());
+        for Batch {
+            scope: scope_dir,
+            file,
+            filter,
+            matchers,
+            patterns: cli_frags,
+            ..
+        } in batches
+        {
+            let name_pattern = format!("^({})$", cli_frags.join("|"));
+            let args = vec![
+                "--no-install".into(),
+                "vitest".into(),
+                "run".into(),
+                "--reporter=json".into(),
+                "--testNamePattern".into(),
+                name_pattern,
+                // Vitest ignores file filters after "--". The explicit relative prefix
+                // keeps the validated file argument distinct from options.
+                filter,
+            ];
+            plan_steps.push(Step {
+                label: "vitest".into(),
+                program: PathBuf::from(npx_prog),
+                args,
+                cwd: scope_dir.clone(),
+                env: BTreeMap::new(),
+                matchers: Vec::new(),
+                background: None,
+            });
+            tracker_steps.push(VitestStep {
+                scope_dir,
+                files: BTreeMap::from([(file, matchers)]),
+                buffer: String::new(),
+                parsed: false,
+            });
+        }
+
+        let tracker = VitestTracker {
+            canonical_root,
+            steps: tracker_steps,
+            instances: vec![BTreeMap::new(); cases.len()],
+            outcomes: vec![
+                Outcome {
+                    state: State::Queued,
+                    location: None,
+                    message: String::new(),
+                };
+                cases.len()
+            ],
+        };
+        Ok((
+            Plan {
+                label: "Run Vitest".into(),
+                steps: plan_steps,
+            },
+            Box::new(tracker),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1326,5 +2333,165 @@ class TestSessionAuth:
         assert!(tracker.results()[0].message.contains("assert 1 == 2"));
         assert!(tracker.results()[0].message.contains("AssertionError"));
         assert_eq!(tracker.results()[1].state, State::Passed);
+    }
+
+    #[test]
+    fn vitest_adapter_discovers_nested_suites_ignores_comments_templates_and_regexes_and_aggregates_each_cases()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"web","devDependencies":{"vitest":"^3.0.0"}}"#,
+        )
+        .unwrap();
+        let src_dir = root.join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        let ts_file = src_dir.join("auth.test.ts");
+        let sibling_file = src_dir.join("ui.test.ts");
+        fs::write(
+            &ts_file,
+            r#"import { describe, it, test } from 'vitest';
+
+// it("commented out", () => {});
+/*
+test("block commented", () => {});
+*/
+const tpl = `template ${"nested"} and fake it("inside_tpl", () => {})`;
+const rx = /https?:\/\/example\.com\/it\("fake"\)/g;
+const ok = rx.test("not_a_vitest_case");
+
+describe("AuthService", () => {
+    describe.concurrent("Token", () => {
+        it("verifies Ed25519 signature", () => {});
+        test.each([1, 2])("validates ttl case %i", (n) => {});
+    });
+});
+"#,
+        )
+        .unwrap();
+        fs::write(
+            &sibling_file,
+            r#"import { describe, it } from 'vitest';
+describe("AuthService", () => {
+    describe("Token", () => {
+        it("verifies Ed25519 signature", () => {});
+    });
+});
+"#,
+        )
+        .unwrap();
+
+        let cases = discover_polyglot(&root).unwrap();
+        let summary: Vec<(&str, &str, usize)> = cases
+            .iter()
+            .map(|c| {
+                (
+                    c.path.file_name().unwrap().to_str().unwrap(),
+                    c.symbol.as_str(),
+                    c.line,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "auth.test.ts",
+                    "AuthService > Token > verifies Ed25519 signature",
+                    13
+                ),
+                (
+                    "auth.test.ts",
+                    "AuthService > Token > validates ttl case %i",
+                    14
+                ),
+                (
+                    "ui.test.ts",
+                    "AuthService > Token > verifies Ed25519 signature",
+                    4
+                ),
+            ]
+        );
+
+        let (plan, mut tracker) = VitestAdapter.plan_and_track(&root, &cases).unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        for (step, file) in plan
+            .steps
+            .iter()
+            .zip(["./src/auth.test.ts", "./src/ui.test.ts"])
+        {
+            assert!(step.args.contains(&"--no-install".to_owned()));
+            assert!(step.args.contains(&"--reporter=json".to_owned()));
+            assert!(!step.args.iter().any(|arg| arg == "--"));
+            assert_eq!(step.args.last().unwrap(), file);
+        }
+        assert!(!plan.steps[1].args.iter().any(|arg| arg.contains("ttl")));
+
+        // Simulate Vitest JSON output where:
+        // - `auth.test.ts`'s `verifies Ed25519 signature` PASSES, while `ui.test.ts`'s identical symbol FAILS!
+        // - `auth.test.ts`'s `test.each` instance 1 FAILS and instance 2 PASSES -> stays `State::Failed`!
+        let report_json = serde_json::json!({
+            "numTotalTests": 4,
+            "success": false,
+            "testResults": [
+                {
+                    "name": ts_file.to_string_lossy(),
+                    "status": "failed",
+                    "assertionResults": [
+                        {
+                            "ancestorTitles": ["AuthService", "Token"],
+                            "title": "verifies Ed25519 signature",
+                            "status": "passed",
+                            "failureMessages": []
+                        },
+                        {
+                            "ancestorTitles": ["AuthService", "Token"],
+                            "title": "validates ttl case 1",
+                            "status": "failed",
+                            "failureMessages": [
+                                format!("AssertionError: expected 0 to be 1\n    at {}:14:9", ts_file.display())
+                            ]
+                        },
+                        {
+                            "ancestorTitles": ["AuthService", "Token"],
+                            "title": "validates ttl case 2",
+                            "status": "passed",
+                            "failureMessages": []
+                        }
+                    ]
+                },
+                {
+                    "name": sibling_file.to_string_lossy(),
+                    "status": "failed",
+                    "assertionResults": [
+                        {
+                            "ancestorTitles": ["AuthService", "Token"],
+                            "title": "verifies Ed25519 signature",
+                            "status": "failed",
+                            "failureMessages": [
+                                format!("Error: UI mismatch\n    at Object.<anonymous> ({}:4:11)", sibling_file.display())
+                            ]
+                        }
+                    ]
+                }
+            ]
+        });
+        for step in 0..2 {
+            tracker.observe_line(step, "vite v6.0.0 building test bundle...");
+            for line in serde_json::to_string_pretty(&report_json).unwrap().lines() {
+                tracker.observe_line(step, line);
+            }
+            tracker.finish_step(step, false);
+        }
+
+        let res = tracker.results();
+        assert_eq!(res[0].state, State::Passed);
+        assert_eq!(res[1].state, State::Failed);
+        assert_eq!(res[1].location, Some((ts_file, 14, 9)));
+        assert!(res[1].message.contains("expected 0 to be 1"));
+        assert_eq!(res[2].state, State::Failed);
+        assert_eq!(res[2].location, Some((sibling_file, 4, 11)));
+        assert!(res[2].message.contains("UI mismatch"));
     }
 }
