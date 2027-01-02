@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 #[derive(Clone)]
 pub struct RangeTracker(Arc<()>);
 
+#[derive(Clone)]
 pub(super) struct State {
     lease: Weak<()>,
     id: u64,

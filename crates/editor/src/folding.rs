@@ -27,7 +27,7 @@ struct Gap {
     row: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Folds {
     // Plain text edits leave the physical-to-visible mapping intact.
     pub(crate) generation: u64,
