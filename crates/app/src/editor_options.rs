@@ -3,7 +3,7 @@ use super::*;
 use crate::file_icon_ui::Style as IconStyle;
 use crate::product_icon_ui::Style as ProductStyle;
 use devet_config::theme::Theme;
-use devet_editor::kernel::{WrapIndent, WrapRules};
+use devet_editor::kernel::{IndentOptions, WrapIndent, WrapRules};
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -21,6 +21,7 @@ pub(super) struct Options {
     mode: Mode,
     column: usize,
     rules: WrapRules,
+    pub(super) indent: IndentOptions,
     drag: bool,
     pub(super) semantic: bool,
     pub(super) parameter_hints: bool,
@@ -36,6 +37,7 @@ impl Default for Options {
             mode: Mode::Off,
             column: 80,
             rules: WrapRules::default(),
+            indent: IndentOptions::default(),
             drag: true,
             semantic: true,
             parameter_hints: true,
@@ -73,6 +75,18 @@ impl Options {
         if let Some(n) = map.get("editor.wordWrapColumn").and_then(Value::as_u64) {
             self.column = n.clamp(1, 1 << 30) as usize;
         }
+        if let Some(n) = map.get("editor.tabSize").and_then(Value::as_u64) {
+            self.indent = IndentOptions::new(
+                n.clamp(
+                    u64::from(IndentOptions::MIN_TAB_SIZE),
+                    u64::from(IndentOptions::MAX_TAB_SIZE),
+                ) as u8,
+                self.indent.insert_spaces,
+            );
+        }
+        if let Some(spaces) = map.get("editor.insertSpaces").and_then(Value::as_bool) {
+            self.indent = IndentOptions::new(self.indent.tab_size, spaces);
+        }
         self.rules.indent = match map.get("editor.wrappingIndent").and_then(Value::as_str) {
             Some("none") => WrapIndent::None,
             Some("same") => WrapIndent::Same,
@@ -100,6 +114,7 @@ impl Options {
     }
 
     pub(super) fn apply(self, ed: &mut Editor, doc: &Document, viewport: usize) {
+        ed.set_indent_options(self.indent);
         let mode = match ed.wrap_override() {
             Some(true) => Mode::Viewport,
             Some(false) => Mode::Off,

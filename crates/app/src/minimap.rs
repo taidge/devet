@@ -1,7 +1,9 @@
 //! The map uses the same screen-row projection as the editor. Only a bounded
 //! sample of shared physical-line tokens is drawn. Native paths survive scrolling.
 use super::coverage_marks::Lines as CoverageLines;
-use super::{ChangeSpan, Diagnostic, Document, Editor, SemanticSpan, TOP, Token, at, cells};
+use super::{
+    ChangeSpan, Diagnostic, Document, Editor, SemanticSpan, TOP, Token, at, cells_with_tab,
+};
 use crate::ui::set;
 use devet_config::theme::{Rgba, Theme};
 use glory::prelude::*;
@@ -217,6 +219,7 @@ impl Sample {
         &mut self,
         source: &str,
         indent: usize,
+        tab_width: usize,
         segment: Segment<'_>,
         palette: &mut Palette,
     ) {
@@ -239,7 +242,7 @@ impl Sample {
                 break;
             }
             let start = (5 + x) as u8;
-            x = (x + cells(g)).min(COLS);
+            x = (x + cells_with_tab(g, tab_width)).min(COLS);
             let end = (5 + x) as u8;
             if start == end || g.trim().is_empty() {
                 continue;
@@ -326,6 +329,7 @@ impl Cache {
             self.language.clone_from(&doc.language);
         }
         self.samples.resize_with(map.samples, Sample::default);
+        let tab_width = ed.indent_options().width();
         let mut code = Paint::default();
         let mut lexical = None;
         for (i, sample) in self.samples.iter_mut().enumerate() {
@@ -359,6 +363,7 @@ impl Cache {
             sample.outline(
                 &doc.text[row.start..row.end],
                 row.indent,
+                tab_width,
                 Segment {
                     spans,
                     line: start,
@@ -661,6 +666,7 @@ mod tests {
         line.outline(
             s,
             2,
+            4,
             Segment {
                 spans: &tokens,
                 line: 0,
@@ -674,6 +680,7 @@ mod tests {
         line.outline(
             &"a=1,界".repeat(100_000),
             0,
+            4,
             Segment {
                 spans: &[],
                 line: 0,
@@ -1176,5 +1183,27 @@ mod tests {
         minimap.render(doc, &ed, 400., 2, &[], &[]);
         assert!(minimap.map.get_untracked().unwrap().rows > map.rows);
         assert!(minimap.markers.get_untracked().is_empty());
+    }
+
+    #[test]
+    fn tab_width_updates_minimap_stroke_columns() {
+        use devet_editor::kernel::IndentOptions;
+
+        let app = glory::App::memory();
+        let minimap = Minimap::new(app.scope());
+        let mut tabs = Tabs::default();
+        tabs.open("main.go".into(), "\tfmt.Println()\n".into());
+        let doc = tabs.current().unwrap();
+        let mut ed = Editor::default();
+        ed.resync(doc);
+
+        minimap.render(doc, &ed, 240., 2, &[], &[]);
+        let start_4 = minimap.code.get_untracked()[0].runs[0].start;
+        assert_eq!(start_4, 5 + 4);
+
+        ed.set_indent_options(IndentOptions::new(8, false));
+        minimap.render(doc, &ed, 240., 2, &[], &[]);
+        let start_8 = minimap.code.get_untracked()[0].runs[0].start;
+        assert_eq!(start_8, 5 + 8);
     }
 }

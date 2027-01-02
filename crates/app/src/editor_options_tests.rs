@@ -528,3 +528,94 @@ fn manual_preview_survives_irrelevant_host_and_settings_notifications() {
     assert!(app.dismiss_editor_theme());
     assert_eq!(app.editor_options.theme.name(), "Devet Dark");
 }
+
+#[test]
+fn workspace_and_language_indent_options_control_editing_and_viewport_tab_cells() {
+    use devet_editor::kernel::IndentOptions;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let win = WindowApp::new();
+    let mut app = fixture(
+        &win,
+        &root,
+        r#"{
+            "editor.tabSize": 2,
+            "editor.insertSpaces": true,
+            "[go]": {
+                "editor.tabSize": 8,
+                "editor.insertSpaces": false
+            }
+        }"#,
+    );
+    fs::write(root.join("config.yaml"), "server:\nport: 80\n").unwrap();
+    fs::write(root.join("main.go"), "\tfmt.Println()\n").unwrap();
+
+    // YAML inherits workspace 2-space indentation.
+    app.open(root.join("config.yaml"), None).unwrap();
+    app.render(false);
+    {
+        let (doc, ed) = app.active().unwrap();
+        assert_eq!(ed.indent_options(), IndentOptions::new(2, true));
+        ed.set_head(doc.text.find("port").unwrap(), false);
+        ed.indent(doc, false);
+        assert_eq!(doc.text, "server:\n  port: 80\n");
+    }
+
+    // Go overrides to 8-cell literal tabs, and display_column, hit-testing,
+    // soft-wrap cuts, and continuation indent all agree on an 8-cell tab width.
+    app.open(root.join("main.go"), None).unwrap();
+    app.render(false);
+    {
+        let (doc, ed) = app.active().unwrap();
+        assert_eq!(ed.indent_options(), IndentOptions::new(8, false));
+        let row0 = ed.screen_row(doc, 0).unwrap();
+        assert_eq!(ed.display_column(doc, row0, 1), 8);
+        // With an 8-cell leading tab, column 8 is byte 1 ('f'), whereas column 2 is still inside '\t'.
+        assert_eq!(viewport::hit(doc, ed, viewport::x(2), viewport::TOP), 0);
+        assert_eq!(viewport::hit(doc, ed, viewport::x(8), viewport::TOP), 1);
+    }
+
+    // Enabling 12-column wordWrap for Go breaks `\tfmt.Println()` after 4 body chars (`\tfmt.`,
+    // 8 + 4 = 12 cells) with an 8-cell continuation indent on row 1.
+    write(
+        &root,
+        r#"{
+            "[go]": {
+                "editor.tabSize": 8,
+                "editor.insertSpaces": false,
+                "editor.wordWrap": "wordWrapColumn",
+                "editor.wordWrapColumn": 12
+            }
+        }"#,
+    );
+    app.reload_editor_settings();
+    {
+        let (doc, ed) = app.active().unwrap();
+        let seg0 = ed.screen_row(doc, 0).unwrap();
+        let seg1 = ed.screen_row(doc, 1).unwrap();
+        assert_eq!(&doc.text[seg0.start..seg0.end], "\tfmt.");
+        assert_eq!(seg1.indent, 8);
+        assert_eq!(ed.display_column(doc, seg1, seg1.start), 8);
+    }
+
+    // Hot-reloading `.vscode/settings.json` to tabSize 2 updates display_column,
+    // soft-wrap projection, and hit-testing immediately.
+    write(
+        &root,
+        r#"{
+            "[go]": {
+                "editor.tabSize": 2,
+                "editor.insertSpaces": false
+            }
+        }"#,
+    );
+    app.reload_editor_settings();
+    {
+        let (doc, ed) = app.active().unwrap();
+        assert_eq!(ed.indent_options(), IndentOptions::new(2, false));
+        let row0 = ed.screen_row(doc, 0).unwrap();
+        assert_eq!(ed.display_column(doc, row0, 1), 2);
+        assert_eq!(viewport::hit(doc, ed, viewport::x(2), viewport::TOP), 1);
+    }
+}

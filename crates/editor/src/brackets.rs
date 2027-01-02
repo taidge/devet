@@ -31,6 +31,7 @@ struct Line {
 pub struct Brackets {
     source: Option<(u64, u64, usize, usize)>,
     language: String,
+    tab_width: usize,
     marks: Vec<Mark>,
     lines: Vec<Line>,
 }
@@ -38,17 +39,27 @@ pub struct Brackets {
 impl Brackets {
     /// A cursor move or scroll does not invalidate either index.
     pub fn sync(&mut self, doc: &Document) {
+        self.sync_with_tab(doc, TAB);
+    }
+
+    /// Synchronize bracket pairs and indentation guides using `tab_width` cells per indent level.
+    pub fn sync_with_tab(&mut self, doc: &Document, tab_width: usize) {
+        let tab_width = tab_width.clamp(1, 16);
         let stamp = (
             doc.id,
             doc.revision,
             doc.text.as_ptr() as usize,
             doc.text.len(),
         );
-        if self.source == Some(stamp) && self.language == doc.language {
+        if self.source == Some(stamp)
+            && self.language == doc.language
+            && self.tab_width == tab_width
+        {
             return;
         }
         self.source = Some(stamp);
         self.language.clone_from(&doc.language);
+        self.tab_width = tab_width;
         self.marks.clear();
         self.lines.clear();
         if doc.text.len() > MAX_BYTES {
@@ -92,6 +103,11 @@ impl Brackets {
     }
 
     fn indentation(&mut self, text: &str, off_side: bool) {
+        let step = if self.tab_width == 0 {
+            TAB
+        } else {
+            self.tab_width
+        };
         let mut byte = 0usize;
         let mut above: Option<usize> = None;
         let mut blanks = 0usize;
@@ -101,21 +117,21 @@ impl Brackets {
             for c in line.bytes() {
                 match c {
                     b' ' => indent += 1,
-                    b'\t' => indent += TAB,
+                    b'\t' => indent += step,
                     _ => {
                         blank = false;
                         break;
                     }
                 }
             }
-            let level = indent.div_ceil(TAB);
+            let level = indent.div_ceil(step);
             if !blank {
                 // Carry guides across a blank run, stopping at a dedent in
                 // off-side languages where the dedent itself ends the block.
                 let gap = match above {
-                    Some(width) if width < indent => 1 + width / TAB,
+                    Some(width) if width < indent => 1 + width / step,
                     Some(width) if width == indent || off_side => level,
-                    Some(_) => 1 + indent / TAB,
+                    Some(_) => 1 + indent / step,
                     None => 0,
                 };
                 for line in &mut self.lines[blanks..] {
@@ -174,9 +190,14 @@ impl Brackets {
                     .filter(|r| r.level == here.level + 1)
             })
             .unwrap_or(here);
+        let step = if self.tab_width == 0 {
+            TAB
+        } else {
+            self.tab_width
+        };
         let inside = (active.first..=active.last).contains(&(line as u32));
         (0..row.level)
-            .map(|n| (n as usize * TAB, inside && n + 1 == active.level))
+            .map(|n| (n as usize * step, inside && n + 1 == active.level))
             .collect()
     }
 }
@@ -488,5 +509,20 @@ mod tests {
         assert_eq!(b.color(0), None);
         let b = index("x.rs", &format!("{}x", " ".repeat(4096)));
         assert_eq!(b.guides(0, 0).len(), MAX_LEVEL);
+    }
+
+    #[test]
+    fn custom_tab_width_scales_indent_guide_columns_and_rebuilds_cache() {
+        let mut tabs = Tabs::default();
+        tabs.open(
+            "main.go".into(),
+            "func main() {\n\t\tfmt.Println()\n}\n".into(),
+        );
+        let doc = tabs.current().unwrap();
+        let mut b = Brackets::default();
+        b.sync_with_tab(doc, 8);
+        assert_eq!(b.guides(1, 15), vec![(0, false), (8, true)]);
+        b.sync_with_tab(doc, 2);
+        assert_eq!(b.guides(1, 15), vec![(0, false), (2, true)]);
     }
 }
