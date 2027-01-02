@@ -12,6 +12,10 @@ use crate::{
 };
 use std::path::{Component, Path};
 
+#[path = "transport_writes.rs"]
+mod writes;
+pub use writes::*;
+
 pub const DEFAULT_MAX_MIB: u64 = 16;
 pub const BLOB_MAX_MIB: u64 = 2;
 pub const MAX_COMMIT_MESSAGE: usize = 65_536;
@@ -26,12 +30,16 @@ pub const CLEARED_ENV: [&str; 6] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
-/// Non-interactive, lock-free environment defaults for read and index commands.
-pub const FIXED_ENV: [(&str, &str); 5] = [
+/// Non-interactive, network-disabled environment defaults for headless Git commands.
+pub const FIXED_ENV: [(&str, &str); 9] = [
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GIT_OPTIONAL_LOCKS", "0"),
     ("GIT_NO_LAZY_FETCH", "1"),
     ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ("GIT_ALLOW_PROTOCOL", ""),
+    ("GIT_MERGE_AUTOEDIT", "no"),
+    ("GIT_EDITOR", ":"),
+    ("GIT_SEQUENCE_EDITOR", ":"),
     ("LC_ALL", "C"),
 ];
 
@@ -355,6 +363,11 @@ impl GitTransport for LocalTransport {
         let mut cmd = command(root);
         cmd.env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_MERGE_AUTOEDIT", "no")
+            .env("GIT_EDITOR", ":")
+            .env("GIT_SEQUENCE_EDITOR", ":")
+            .env_remove("GIT_EXTERNAL_DIFF")
             .env("LC_ALL", "C")
             .args(&spec.args);
         communicate_limited(
