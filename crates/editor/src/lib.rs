@@ -2,6 +2,7 @@
 pub mod brackets;
 pub mod debug_values;
 pub mod folding;
+pub mod ghost;
 pub mod kernel;
 pub mod links;
 pub mod merge_buffer;

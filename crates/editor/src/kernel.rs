@@ -258,6 +258,7 @@ pub struct Editor {
     snippet: Option<Box<snippet::Session>>,
     smart: Option<Box<smart_select::State>>,
     linked: Option<Box<linked::Session>>,
+    pub(crate) ghost: Option<Box<crate::ghost::State>>,
     // Decorations follow the document's history, not an individual pane.
     tracked: Option<Box<tracked_ranges::State>>,
     preview_identity: Option<std::sync::Arc<()>>,
@@ -291,6 +292,7 @@ impl Clone for Editor {
             snippet: None,
             smart: None,
             linked: None,
+            ghost: None,
             tracked: self.tracked.clone(),
             preview_identity: None,
             relay: None,
@@ -377,6 +379,7 @@ impl Editor {
         swap(&mut self.snippet, &mut other.snippet);
         swap(&mut self.smart, &mut other.smart);
         swap(&mut self.linked, &mut other.linked);
+        swap(&mut self.ghost, &mut other.ghost);
         swap(&mut self.folds, &mut other.folds);
     }
 
@@ -830,6 +833,52 @@ impl Editor {
         {
             self.undo_bytes -= self.undo.pop_front().unwrap().bytes();
         }
+    }
+
+    pub(crate) fn isolate_ai_edit_sessions(&mut self) {
+        self.cancel_linked();
+        self.snippet_cancel();
+    }
+
+    pub(crate) fn apply_single_inline_hunk(
+        &mut self,
+        doc: &mut Document,
+        hunk: crate::ghost::InlineDiffHunk,
+    ) {
+        self.isolate_ai_edit_sessions();
+        let caret = hunk.range.start + hunk.replacement.len();
+        self.replace_and_select(doc, hunk.range, hunk.replacement, caret..caret);
+    }
+
+    pub(crate) fn apply_batch_inline_hunks(
+        &mut self,
+        doc: &mut Document,
+        hunks: &[crate::ghost::InlineDiffHunk],
+    ) {
+        self.isolate_ai_edit_sessions();
+        let first = hunks.first().unwrap().range.start;
+        let last = hunks.last().unwrap().range.end;
+        let mut insert = String::new();
+        let mut parts = Vec::with_capacity(hunks.len());
+        let mut cursor = first;
+        for hunk in hunks {
+            insert.push_str(&doc.text[cursor..hunk.range.start]);
+            insert.push_str(&hunk.replacement);
+            parts.push((hunk.range.start, hunk.range.end, first + insert.len()));
+            cursor = hunk.range.end;
+        }
+        let caret = first + insert.len();
+        self.commit_parts(
+            doc,
+            Patch {
+                range: first..last,
+                insert,
+                head: caret,
+                anchor: caret,
+            },
+            Vec::new(),
+            parts,
+        );
     }
 
     fn replace(&mut self, doc: &mut Document, range: Range<usize>, insert: String) {
