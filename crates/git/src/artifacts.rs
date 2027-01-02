@@ -5,7 +5,7 @@ use crate::{
 };
 
 #[path = "artifact_reader.rs"]
-mod reader;
+pub(crate) mod reader;
 #[path = "artifact_tree.rs"]
 mod tree;
 pub use reader::read;
