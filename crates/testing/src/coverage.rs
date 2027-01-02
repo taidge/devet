@@ -10,6 +10,7 @@ use std::{
 };
 
 mod parse;
+mod polyglot;
 #[cfg(test)]
 mod tests;
 mod tree;
