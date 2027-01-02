@@ -15,7 +15,10 @@ pub mod search_editor;
 pub use devet_explorer::{excluded, relocated, selection};
 mod watcher;
 pub use pattern::{MAX_BYTES, Options, Pattern};
-pub use scoped::{FileReplacement, ReplacementMatch, ScopeFilter, preview_scoped, search_scoped};
+pub use scoped::{
+    DocumentSource, FileReplacement, LocalSource, ReplacementMatch, ScopeFilter, SourceText,
+    preview_scoped, preview_scoped_in, search_scoped, search_scoped_in,
+};
 pub use watcher::{DiskEvents, FileIdentity, Watcher};
 
 #[derive(Clone, Debug)]
