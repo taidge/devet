@@ -3,8 +3,14 @@ use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf};
 #[path = "dap_client.rs"]
 mod client;
+#[path = "dap_transport.rs"]
+pub mod transport;
 pub use client::{Client, SessionPreferences};
 pub use devet_watch::WatchEntry;
+pub use transport::{
+    DapConnectOptions, DapConnection, DapPathMapper, DapTransportControl,
+    normalize_remote_posix_root,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ConsoleKind {

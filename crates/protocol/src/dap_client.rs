@@ -189,6 +189,57 @@ impl Client {
         check: impl FnOnce(&Launch, &AtomicBool) -> Result<(), String> + Send + 'static,
         guard: impl Fn() -> Result<(), String> + Send + 'static,
     ) -> Result<Self, String> {
+        let options = DapConnectOptions {
+            launch,
+            settings,
+            attach,
+            functions,
+            target,
+            history,
+            preferences,
+            path_mapper: DapPathMapper::Identity,
+        };
+        Self::start_internal(options, None, post, check, guard)
+    }
+
+    /// Connect a DAP session over an already-established `DapConnection`
+    /// (such as a remote SSH channel, forwarded socket, or in-memory pipe).
+    pub fn connect(
+        options: DapConnectOptions,
+        connection: DapConnection,
+        post: impl Fn(Snapshot) + Send + 'static,
+    ) -> Result<Self, String> {
+        Self::connect_guarded(options, connection, post, |_, _| Ok(()), || Ok(()))
+    }
+
+    /// Connect over an external `DapConnection` with custom preflight and attach guards.
+    pub fn connect_guarded(
+        options: DapConnectOptions,
+        connection: DapConnection,
+        post: impl Fn(Snapshot) + Send + 'static,
+        check: impl FnOnce(&Launch, &AtomicBool) -> Result<(), String> + Send + 'static,
+        guard: impl Fn() -> Result<(), String> + Send + 'static,
+    ) -> Result<Self, String> {
+        Self::start_internal(options, Some(connection), post, check, guard)
+    }
+
+    fn start_internal(
+        options: DapConnectOptions,
+        connection: Option<DapConnection>,
+        post: impl Fn(Snapshot) + Send + 'static,
+        check: impl FnOnce(&Launch, &AtomicBool) -> Result<(), String> + Send + 'static,
+        guard: impl Fn() -> Result<(), String> + Send + 'static,
+    ) -> Result<Self, String> {
+        let DapConnectOptions {
+            launch,
+            settings,
+            attach,
+            functions,
+            target,
+            history,
+            preferences,
+            path_mapper,
+        } = options;
         if attach && target.is_some() {
             return Err("Run to cursor requires a launch or paused session".into());
         }
@@ -221,7 +272,18 @@ impl Client {
                 } else {
                     Ok(())
                 }
-                .and_then(|()| run(&mut session, &post, &stop, incoming, rx, guard));
+                .and_then(|()| {
+                    run(
+                        &mut session,
+                        connection,
+                        path_mapper,
+                        &post,
+                        &stop,
+                        incoming,
+                        rx,
+                        guard,
+                    )
+                });
                 session.finish(outcome);
                 let _ = done.send(());
                 post(session.state);
@@ -272,21 +334,71 @@ impl Drop for Client {
     }
 }
 
-// The worker owns the process, including its final wait. No adapter IO, waits
-// or thread joins run on the Glory event loop.
-struct Adapter {
+struct ChildControl {
     child: Child,
+}
+
+impl DapTransportControl for ChildControl {
+    fn poll_exit(&mut self) -> Option<Result<bool, String>> {
+        match self.child.try_wait() {
+            Ok(Some(status)) if status.success() => Some(Ok(true)),
+            Ok(Some(status)) => Some(Err(status.to_string())),
+            Ok(None) => None,
+            Err(e) => Some(Err(e.to_string())),
+        }
+    }
+
+    fn is_local_process(&self) -> bool {
+        true
+    }
+
+    fn finish(&mut self, attached: bool) {
+        // Killing a debugger can also kill a still-attached process on some
+        // platforms. Only owned launch sessions permit forced adapter exit.
+        if !attached {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+// The worker owns the process or stream transport, including its final wait.
+// No adapter IO, waits or thread joins run on the Glory event loop.
+struct Adapter {
+    control: Box<dyn DapTransportControl>,
+    reader_eof: Arc<AtomicBool>,
+    is_stream: bool,
     attached: bool,
+}
+
+impl Adapter {
+    fn is_local_process(&self) -> bool {
+        self.control.is_local_process()
+    }
+
+    fn poll_runtime_exit(&mut self) -> Option<String> {
+        match self.control.poll_exit() {
+            Some(Ok(true)) => Some("exit status: 0".into()),
+            Some(Ok(false)) => Some("non-zero exit status".into()),
+            Some(Err(status)) => Some(status),
+            None => None,
+        }
+    }
+
+    fn poll_shutdown_exit(&mut self) -> Option<Result<(), String>> {
+        match self.control.poll_exit() {
+            Some(Ok(true)) => Some(Ok(())),
+            Some(Ok(false)) => Some(Err("non-zero exit status".into())),
+            Some(Err(status)) => Some(Err(status)),
+            None if self.is_stream && self.reader_eof.load(Ordering::Acquire) => Some(Ok(())),
+            None => None,
+        }
+    }
 }
 
 impl Drop for Adapter {
     fn drop(&mut self) {
-        // Killing a debugger can also kill a still-attached process on some
-        // platforms. Only owned launch sessions permit forced adapter exit.
-        if !self.attached {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
+        self.control.finish(self.attached);
     }
 }
 
@@ -366,11 +478,7 @@ fn write_packets(
     Ok(())
 }
 
-fn spawn(
-    launch: &Launch,
-    attached: bool,
-    tx: SyncSender<Input>,
-) -> Result<(Adapter, Wire), String> {
+fn spawn_local_connection(launch: &Launch) -> Result<DapConnection, String> {
     let mut cmd = Command::new(&launch.adapter);
     cmd.current_dir(&launch.root)
         .args(&launch.args)
@@ -382,25 +490,47 @@ fn spawn(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    let mut adapter = Adapter {
-        child: cmd
-            .spawn()
-            .map_err(|e| format!("{}: {e}", launch.adapter.display()))?,
-        attached,
-    };
-    let mut reader = BufReader::new(adapter.child.stdout.take().unwrap());
-    let stderr = adapter.child.stderr.take().unwrap();
-    let writer = adapter.child.stdin.take().unwrap();
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("{}: {e}", launch.adapter.display()))?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    Ok(DapConnection {
+        reader: Box::new(BufReader::new(stdout)),
+        writer: Box::new(stdin),
+        stderr: Some(Box::new(stderr)),
+        control: Box::new(ChildControl { child }),
+    })
+}
+
+fn attach_wire(
+    conn: DapConnection,
+    is_stream: bool,
+    attached: bool,
+    inbound_mapper: DapPathMapper,
+    tx: SyncSender<Input>,
+) -> (Adapter, Wire) {
+    let DapConnection {
+        mut reader,
+        writer,
+        stderr,
+        control,
+    } = conn;
+    let reader_eof = Arc::new(AtomicBool::new(false));
+    let eof_flag = reader_eof.clone();
     let inbound = tx.clone();
     thread::spawn(move || {
         loop {
             match read_frame(&mut reader) {
-                Ok(msg) => {
+                Ok(mut msg) => {
+                    inbound_mapper.rewrite_inbound(&mut msg);
                     if inbound.send(Input::Protocol(msg)).is_err() {
                         break;
                     }
                 }
                 Err(e) => {
+                    eof_flag.store(true, Ordering::Release);
                     let _ = inbound.send(Input::Failed {
                         message: format!("Debug adapter disconnected ({e})"),
                         reader_closed: true,
@@ -410,8 +540,10 @@ fn spawn(
             }
         }
     });
-    let errors = tx.clone();
-    thread::spawn(move || read_stderr(stderr, errors));
+    if let Some(stderr) = stderr {
+        let errors = tx.clone();
+        thread::spawn(move || read_stderr(stderr, errors));
+    }
     let (messages, writes) = mpsc::sync_channel(512);
     let (disconnect, closing) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -422,13 +554,18 @@ fn spawn(
             });
         }
     });
-    Ok((
-        adapter,
+    (
+        Adapter {
+            control,
+            reader_eof,
+            is_stream,
+            attached,
+        },
         Wire {
             messages,
             disconnect,
         },
-    ))
+    )
 }
 
 // Windows LLDB can close its pipe while stopping a running launch. Hold a
@@ -461,8 +598,11 @@ fn observed_exit(process: &std::os::windows::io::OwnedHandle, timeout: u32) -> b
     unsafe { WaitForSingleObject(process.as_raw_handle(), timeout) == WAIT_OBJECT_0 }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     session: &mut Session,
+    external_connection: Option<DapConnection>,
+    path_mapper: DapPathMapper,
     post: &dyn Fn(Snapshot),
     stop: &AtomicBool,
     tx: SyncSender<Input>,
@@ -472,7 +612,20 @@ fn run(
     if stop.load(Ordering::Acquire) {
         return Ok(());
     }
-    let (mut adapter, wire) = spawn(&session.launch, session.state.attached, tx)?;
+    let is_stream = external_connection.is_some();
+    let conn = match external_connection {
+        Some(conn) => conn,
+        None => spawn_local_connection(&session.launch)?,
+    };
+    let (mut adapter, wire) = attach_wire(
+        conn,
+        is_stream,
+        session.state.attached,
+        path_mapper.clone(),
+        tx,
+    );
+    #[cfg(windows)]
+    let local_process = adapter.is_local_process();
     #[cfg(windows)]
     let mut process = None;
     session.initialize();
@@ -494,7 +647,12 @@ fn run(
             });
         }
         changed |= session.tick();
-        if let Err(error) = flush_requests(session.outbox.drain(..), &wire.messages, &guard) {
+        if let Err(error) = flush_requests_mapped(
+            session.outbox.drain(..),
+            &path_mapper,
+            &wire.messages,
+            &guard,
+        ) {
             break Err(error);
         }
         let phase = session.state.phase.clone();
@@ -518,7 +676,11 @@ fn run(
             Ok(Input::Command(c)) => session.control(c),
             Ok(Input::Protocol(msg)) => {
                 #[cfg(windows)]
-                if !session.state.attached && msg["type"] == "event" && msg["event"] == "process" {
+                if local_process
+                    && !session.state.attached
+                    && msg["type"] == "event"
+                    && msg["event"] == "process"
+                {
                     process = launched_process(&msg["body"]);
                 }
                 if let Err(e) = session.receive(msg) {
@@ -544,7 +706,7 @@ fn run(
                 break Err(error);
             }
             Err(RecvTimeoutError::Timeout) => {
-                if let Ok(Some(status)) = adapter.child.try_wait() {
+                if let Some(status) = adapter.poll_runtime_exit() {
                     break Err(format!("Debug adapter exited: {status}"));
                 }
                 if !changed {
@@ -582,12 +744,11 @@ fn run(
         drain_disconnect(session, &rx, seq, deadline, wire)
     };
     // Allow a normal adapter exit after its disconnect reply.
-    while Instant::now() < deadline && matches!(adapter.child.try_wait(), Ok(None)) {
+    while Instant::now() < deadline && adapter.poll_shutdown_exit().is_none() {
         thread::sleep(Duration::from_millis(10));
     }
-    let exit = adapter.child.try_wait().ok().flatten();
-    session.state.detached =
-        session.state.attached && confirmed && exit.is_some_and(|s| s.success());
+    let exit = adapter.poll_shutdown_exit();
+    session.state.detached = session.state.attached && confirmed && matches!(exit, Some(Ok(())));
     session.state.termination_confirmed = !session.state.attached && (exited || confirmed);
     if session.state.attached && exit.is_none() {
         // Reap a slow adapter off the dispatcher so both the final snapshot
@@ -601,8 +762,7 @@ fn run(
         }
     }
     if session.state.attached
-        && let Some(status) = exit
-        && !status.success()
+        && let Some(Err(status)) = &exit
         && result.is_ok()
     {
         return Err(format!(
@@ -653,15 +813,26 @@ fn drain_disconnect(
     (confirmed, exited)
 }
 
+#[cfg(test)]
 fn flush_requests(
     packets: impl Iterator<Item = Value>,
     messages: &SyncSender<Value>,
     guard: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    for packet in packets {
+    flush_requests_mapped(packets, &DapPathMapper::Identity, messages, guard)
+}
+
+fn flush_requests_mapped(
+    packets: impl Iterator<Item = Value>,
+    mapper: &DapPathMapper,
+    messages: &SyncSender<Value>,
+    guard: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    for mut packet in packets {
         if packet["command"] == "attach" && packet["type"] == "request" {
             guard()?;
         }
+        mapper.rewrite_outbound(&mut packet);
         messages
             .try_send(packet)
             .map_err(|_| "Debug adapter is not reading requests".to_owned())?;
