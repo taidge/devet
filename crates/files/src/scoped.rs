@@ -5,7 +5,8 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::{Path, PathBuf},
+    ops::ControlFlow,
+    path::{Component, Path, PathBuf},
 };
 
 const MAX_FILES: usize = 100;
@@ -82,6 +83,10 @@ impl FileReplacement {
 /// Split only top-level commas. For example, *.{rs,toml},foo[1,2].txt
 /// contains two patterns. GlobBuilder handles malformed classes or braces.
 pub(super) fn globs(input: &str, field: &str) -> Result<GlobSet, String> {
+    globs_with_case(input, field, cfg!(windows))
+}
+
+fn globs_with_case(input: &str, field: &str, case_insensitive: bool) -> Result<GlobSet, String> {
     let mut builder = GlobSetBuilder::new();
     let mut braces = 0usize;
     let mut class = false;
@@ -121,7 +126,7 @@ pub(super) fn globs(input: &str, field: &str) -> Result<GlobSet, String> {
                 GlobBuilder::new(s)
                     .literal_separator(true)
                     .backslash_escape(false)
-                    .case_insensitive(cfg!(windows))
+                    .case_insensitive(case_insensitive)
                     .build()
                     .map_err(|e| format!("Invalid {field} pattern: {e}"))?,
             );
@@ -150,38 +155,142 @@ pub(super) fn normalize(text: String) -> String {
     }
 }
 
-fn documents<'a>(
+/// Content supplied by a `DocumentSource` for an in-scope file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceText {
+    /// An open editor buffer whose leading BOM (if any) was already decoded on open.
+    Buffer(String),
+    /// Raw UTF-8 file text from local or remote storage (leading BOM is stripped).
+    Stored(String),
+}
+
+impl SourceText {
+    fn into_normalized(self) -> Option<String> {
+        match self {
+            Self::Buffer(text) => {
+                if text.contains('\0') || text.len() as u64 > MAX_BYTES {
+                    return None;
+                }
+                Some(normalize(text))
+            }
+            Self::Stored(mut raw) => {
+                if raw.contains('\0') || raw.len() as u64 > MAX_BYTES {
+                    return None;
+                }
+                if raw.starts_with('\u{feff}') {
+                    raw.remove(0);
+                }
+                Some(normalize(raw))
+            }
+        }
+    }
+}
+
+/// Pluggable document enumerator and lazy reader for local directories or remote VFS (SFTP, SSH, WSL).
+pub trait DocumentSource {
+    /// Whether `include` and `exclude` globs match case-insensitively.
+    fn case_insensitive(&self) -> bool {
+        cfg!(windows)
+    }
+
+    /// Visit workspace candidate files as `(full_path, workspace_relative_path)` pairs.
+    /// Returning `ControlFlow::Break(())` stops enumeration early (e.g. once `limit` hits are found).
+    fn visit_candidates(
+        &self,
+        visit: &mut dyn FnMut(&Path, &Path) -> ControlFlow<()>,
+    ) -> Result<(), String>;
+
+    /// Load text for a candidate that already passed `.code-search` and `ScopeFilter` checks.
+    fn read_text(&self, path: &Path, relative: &Path) -> Option<SourceText>;
+}
+
+/// Default `DocumentSource` backed by `ignore::WalkBuilder`, local disk reads, and open buffers.
+pub struct LocalSource<'a> {
     root: &'a Path,
-    scope: &ScopeFilter,
     open: &'a HashMap<PathBuf, String>,
-) -> Result<impl Iterator<Item = (PathBuf, String)> + 'a, String> {
-    let include = globs(&scope.include, "include")?;
-    let exclude = globs(&scope.exclude, "exclude")?;
-    fs::metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    Ok(sources(root).filter_map(move |path| {
-        if devet_search_document::is_search(&path) {
-            return None;
+}
+
+impl<'a> LocalSource<'a> {
+    pub fn new(root: &'a Path, open: &'a HashMap<PathBuf, String>) -> Self {
+        Self { root, open }
+    }
+}
+
+impl DocumentSource for LocalSource<'_> {
+    fn visit_candidates(
+        &self,
+        visit: &mut dyn FnMut(&Path, &Path) -> ControlFlow<()>,
+    ) -> Result<(), String> {
+        fs::metadata(self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
+        for path in sources(self.root) {
+            let Ok(relative) = path.strip_prefix(self.root) else {
+                continue;
+            };
+            if visit(&path, relative).is_break() {
+                break;
+            }
         }
-        let relative = path.strip_prefix(root).ok()?;
-        if (!include.is_empty() && !include.is_match(relative)) || exclude.is_match(relative) {
-            return None;
-        }
+        Ok(())
+    }
+
+    fn read_text(&self, path: &Path, _relative: &Path) -> Option<SourceText> {
         // Walk first. Extra map entries cannot bypass workspace boundaries,
         // ignores, link handling or the on-disk file size limit.
-        let text = if let Some(current) = open.get(&path) {
-            if current.contains('\0') {
-                return None;
-            }
-            current.clone()
+        if let Some(current) = self.open.get(path) {
+            Some(SourceText::Buffer(current.clone()))
         } else {
-            let mut raw = read(&path).ok()?;
-            if raw.starts_with('\u{feff}') {
-                raw.remove(0);
-            }
-            raw
+            read(path).ok().map(SourceText::Stored)
+        }
+    }
+}
+
+fn valid_relative(relative: &Path) -> bool {
+    let mut non_empty = false;
+    for component in relative.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return false;
+        }
+        non_empty = true;
+    }
+    non_empty
+}
+
+fn visit_scoped_documents<S: DocumentSource>(
+    source: &S,
+    scope: &ScopeFilter,
+    mut on_doc: impl FnMut(&Path, String) -> Result<ControlFlow<()>, String>,
+) -> Result<(), String> {
+    let include = globs_with_case(&scope.include, "include", source.case_insensitive())?;
+    let exclude = globs_with_case(&scope.exclude, "exclude", source.case_insensitive())?;
+    let mut failure = None;
+    source.visit_candidates(&mut |path, relative| {
+        if !valid_relative(relative)
+            || devet_search_document::is_search(path)
+            || devet_search_document::is_search(relative)
+        {
+            return ControlFlow::Continue(());
+        }
+        if (!include.is_empty() && !include.is_match(relative)) || exclude.is_match(relative) {
+            return ControlFlow::Continue(());
+        }
+        let Some(text) = source
+            .read_text(path, relative)
+            .and_then(SourceText::into_normalized)
+        else {
+            return ControlFlow::Continue(());
         };
-        Some((path, normalize(text)))
-    }))
+        match on_doc(path, text) {
+            Ok(flow) => flow,
+            Err(err) => {
+                failure = Some(err);
+                ControlFlow::Break(())
+            }
+        }
+    })?;
+    match failure {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Resolve increasing UTF-8 offsets in one pass, even for many hits on
@@ -214,6 +323,17 @@ pub fn search_scoped(
     scope: &ScopeFilter,
     open: &HashMap<PathBuf, String>,
 ) -> Result<Vec<Hit>, String> {
+    search_scoped_in(&LocalSource::new(root, open), query, options, limit, scope)
+}
+
+/// Run a scoped workspace search against any local or remote `DocumentSource`.
+pub fn search_scoped_in<S: DocumentSource>(
+    source: &S,
+    query: &str,
+    options: Options,
+    limit: usize,
+    scope: &ScopeFilter,
+) -> Result<Vec<Hit>, String> {
     let mut hits = Vec::new();
     if query.is_empty() {
         return Ok(hits);
@@ -222,21 +342,22 @@ pub fn search_scoped(
     if limit == 0 {
         return Ok(hits);
     }
-    for (path, text) in documents(root, scope, open)? {
+    visit_scoped_documents(source, scope, |path, text| {
         let mut locate = locations(&text);
         for found in pattern.matches(&text) {
             let (line, column, preview) = locate(found.start);
             hits.push(Hit {
-                path: path.clone(),
+                path: path.to_owned(),
                 line,
                 column,
                 preview,
             });
             if hits.len() == limit {
-                return Ok(hits);
+                return Ok(ControlFlow::Break(()));
             }
         }
-    }
+        Ok(ControlFlow::Continue(()))
+    })?;
     Ok(hits)
 }
 
@@ -250,6 +371,23 @@ pub fn preview_scoped(
     scope: &ScopeFilter,
     open: &HashMap<PathBuf, String>,
 ) -> Result<Vec<FileReplacement>, String> {
+    preview_scoped_in(
+        &LocalSource::new(root, open),
+        query,
+        options,
+        replacement,
+        scope,
+    )
+}
+
+/// Build a bounded, selectively renderable replacement preview over any `DocumentSource`.
+pub fn preview_scoped_in<S: DocumentSource>(
+    source: &S,
+    query: &str,
+    options: Options,
+    replacement: &str,
+    scope: &ScopeFilter,
+) -> Result<Vec<FileReplacement>, String> {
     let mut edits = Vec::new();
     if query.is_empty() {
         return Ok(edits);
@@ -260,9 +398,9 @@ pub fn preview_scoped(
     }
     let replacement = normalize(replacement.to_owned());
     let mut bytes = 0;
-    for (path, before) in documents(root, scope, open)? {
+    visit_scoped_documents(source, scope, |path, before| {
         if pattern.count(&before, 1) == 0 {
-            continue;
+            return Ok(ControlFlow::Continue(()));
         }
         // Bound the trace even for a zero-width match at every scalar.
         // Defer previews until we know this file actually changes.
@@ -290,7 +428,7 @@ pub fn preview_scoped(
             )
             .map_err(|e| format!("{}: {e}", path.display()))?;
         if before == after {
-            continue;
+            return Ok(ControlFlow::Continue(()));
         }
         bytes += before.len() + after.len() + changes.len() * size_of::<ReplacementMatch>();
         if count != changes.len() || edits.len() >= MAX_FILES || bytes > MAX_PREVIEW {
@@ -311,13 +449,14 @@ pub fn preview_scoped(
             }
         }
         edits.push(FileReplacement {
-            path,
+            path: path.to_owned(),
             before,
             after,
             count,
             changes,
         });
-    }
+        Ok(ControlFlow::Continue(()))
+    })?;
     Ok(edits)
 }
 
@@ -675,5 +814,96 @@ mod tests {
         assert!(change("z").unwrap_err().contains("16 MiB"));
         assert!(change("zz").unwrap_err().contains("2097152"));
         assert_eq!(fs::read_to_string(root.join("0.txt")).unwrap(), text);
+    }
+
+    #[test]
+    fn virtual_posix_source_skips_excluded_reads_stops_early_and_preserves_case_globs() {
+        use std::cell::RefCell;
+
+        struct RemotePosixSource {
+            entries: Vec<(&'static str, SourceText)>,
+            reads: RefCell<Vec<String>>,
+        }
+
+        impl DocumentSource for RemotePosixSource {
+            fn case_insensitive(&self) -> bool {
+                false
+            }
+
+            fn visit_candidates(
+                &self,
+                visit: &mut dyn FnMut(&Path, &Path) -> ControlFlow<()>,
+            ) -> Result<(), String> {
+                for (rel, _) in &self.entries {
+                    let full = PathBuf::from(format!("/srv/project/{rel}"));
+                    if visit(&full, Path::new(rel)).is_break() {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+
+            fn read_text(&self, _path: &Path, relative: &Path) -> Option<SourceText> {
+                let key = relative.to_string_lossy().into_owned();
+                self.reads.borrow_mut().push(key);
+                self.entries
+                    .iter()
+                    .find(|(rel, _)| Path::new(rel) == relative)
+                    .map(|(_, text)| text.clone())
+            }
+        }
+
+        let remote = RemotePosixSource {
+            entries: vec![
+                ("../escape.rs", SourceText::Stored("port=80".into())),
+                ("saved.code-search", SourceText::Stored("port=80".into())),
+                ("src/App.rs", SourceText::Stored("port=8080".into())),
+                (
+                    "src/app.rs",
+                    SourceText::Stored("\u{feff}port=80\r\nport=443".into()),
+                ),
+                ("src/draft.rs", SourceText::Buffer("port=9000".into())),
+                ("src/binary.rs", SourceText::Stored("port=1\0bad".into())),
+                ("src/ignored.rs", SourceText::Stored("port=70".into())),
+                ("src/later.rs", SourceText::Stored("port=99".into())),
+            ],
+            reads: RefCell::new(Vec::new()),
+        };
+
+        // Case-sensitive POSIX globs distinguish `app.rs` from `App.rs` even on a Windows client,
+        // never call `read_text` on out-of-scope or traversal entries, and break at `limit`.
+        let filter = scope("src/{app,draft,binary,later}.rs", "ignored.rs");
+        let hits = search_scoped_in(&remote, "port=", Options::default(), 2, &filter).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].path, Path::new("/srv/project/src/app.rs"));
+        assert_eq!((hits[0].line, hits[0].column), (1, 1));
+        assert_eq!(*remote.reads.borrow(), ["src/app.rs"]);
+
+        remote.reads.borrow_mut().clear();
+        let edits = preview_scoped_in(
+            &remote,
+            r"port=(\d+)",
+            Options {
+                regex: true,
+                ..Options::default()
+            },
+            "listen=$1",
+            &filter,
+        )
+        .unwrap();
+        assert_eq!(
+            *remote.reads.borrow(),
+            [
+                "src/app.rs",
+                "src/draft.rs",
+                "src/binary.rs",
+                "src/later.rs"
+            ]
+        );
+        assert_eq!(edits.len(), 3);
+        assert_eq!(
+            edits[0].render(&HashSet::from([0])).unwrap(),
+            "port=80\nlisten=443"
+        );
     }
 }
