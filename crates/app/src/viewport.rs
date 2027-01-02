@@ -1198,7 +1198,8 @@ impl Viewport {
         let mut lexical: Arc<[Token]> = Arc::default();
         let mut first_column = 1;
         let issues = self.diagnostics.with_untracked(|d| !d.is_empty());
-        self.brackets.revise(|b| b.sync(doc));
+        let tab_width = ed.indent_options().width();
+        self.brackets.revise(|b| b.sync_with_tab(doc, tab_width));
         let pair = self.brackets.with_untracked(|b| b.pair(ed.head));
         let fields = ed.snippet_ranges(doc);
         let linked = ed.linked_ranges(doc);
@@ -1231,10 +1232,11 @@ impl Viewport {
                 lines.push(Line {
                     number: line + 1,
                     offset,
-                    lens: Some(lens_ui::LensRow::new(
+                    lens: Some(lens_ui::LensRow::new_with_tab(
                         &doc.text[offset..],
                         ed.left,
                         cols,
+                        tab_width,
                         items,
                     )),
                     ..Line::default()
@@ -1396,6 +1398,7 @@ impl Viewport {
                             hints,
                             segment.start,
                             d,
+                            ed.indent_options().width(),
                         ) {
                             line.marks
                                 .push((from + segment.indent, to + segment.indent, severity));
@@ -1516,11 +1519,12 @@ fn reveal_through(doc: &Document, ed: &Editor, current: usize, visible: usize) -
     }
 }
 
-fn cells(g: &str) -> usize {
-    if g == "\t" { 4 } else { g.width() }
+fn cells_with_tab(g: &str, tab_width: usize) -> usize {
+    if g == "\t" { tab_width } else { g.width() }
 }
 
 // Convert UTF-16 diagnostics to display cells without splitting graphemes.
+#[allow(clippy::too_many_arguments)]
 fn marker(
     source: &str,
     number: usize,
@@ -1530,6 +1534,7 @@ fn marker(
     hints: &[Inlay],
     offset: usize,
     d: &Diagnostic,
+    tab_width: usize,
 ) -> Option<(usize, usize, u8)> {
     let start = if number == d.line { d.column } else { 1 };
     let end = if number == d.end_line {
@@ -1555,7 +1560,7 @@ fn marker(
         if units >= end && units >= start {
             break;
         }
-        let size = cells(g);
+        let size = cells_with_tab(g, tab_width);
         if units < start {
             lo += size;
         }
@@ -1761,7 +1766,11 @@ fn paint_line(
             break;
         }
         let start = col;
-        let width = if glyph.is_empty() { 1 } else { cells(glyph) };
+        let width = if glyph.is_empty() {
+            1
+        } else {
+            cells_with_tab(glyph, ed.indent_options().width())
+        };
         col += width;
         if col <= ed.left {
             continue;
@@ -2088,7 +2097,7 @@ fn hit_at(doc: &Document, ed: &Editor, x: f64, y: f64, nearest: bool) -> usize {
         if let Some(hint) = hints.next_if(|h| h.byte == offset + byte) {
             col += hint.cells();
         }
-        let width = cells(glyph);
+        let width = cells_with_tab(glyph, ed.indent_options().width());
         if point < col as f64 + width as f64 * if nearest { 0.5 } else { 1. } {
             return offset + byte;
         }
@@ -2211,7 +2220,7 @@ fn glyph_hit<'a>(doc: &Document, ed: &'a Editor, px: f64, py: f64) -> Option<Gly
                 });
             }
         }
-        col += cells(g);
+        col += cells_with_tab(g, ed.indent_options().width());
         if cell < col {
             return (!g.trim().is_empty()).then_some(GlyphHit {
                 byte: segment.start + offset,

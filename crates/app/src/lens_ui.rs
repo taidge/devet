@@ -1,6 +1,6 @@
 //! One native action strip per visible CodeLens line. Only labels that fit in
 //! the pane need widgets. Overflow retains the identity of the entire group.
-use super::{CELL, LensItem, at, cells, x};
+use super::{CELL, LensItem, at, x};
 use crate::app::Action;
 use glory::prelude::*;
 use unicode_width::UnicodeWidthStr;
@@ -32,13 +32,24 @@ fn title(raw: &str) -> String {
 }
 
 impl LensRow {
+    #[cfg(test)]
     pub(super) fn new(source: &str, left: usize, cols: usize, items: &[LensItem]) -> Self {
+        Self::new_with_tab(source, left, cols, 4, items)
+    }
+
+    pub(super) fn new_with_tab(
+        source: &str,
+        left: usize,
+        cols: usize,
+        tab_width: usize,
+        items: &[LensItem],
+    ) -> Self {
         // Stop at the line boundary and avoid scanning huge runs of indentation.
         let indent = source
             .chars()
             .take(1024)
             .take_while(|&c| matches!(c, ' ' | '\t'))
-            .map(|c| if c == '\t' { cells("\t") } else { 1 })
+            .map(|c| if c == '\t' { tab_width } else { 1 })
             .sum::<usize>()
             .saturating_sub(left)
             .min(cols.saturating_sub(12));

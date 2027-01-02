@@ -123,7 +123,13 @@ fn escaped_feed(prefix: &[u8]) -> bool {
     count < before.len() && count % 2 == 1
 }
 
-fn continuation_indent(text: &str, cols: usize, hints: &[Inlay], mode: WrapIndent) -> usize {
+fn continuation_indent(
+    text: &str,
+    cols: usize,
+    hints: &[Inlay],
+    mode: WrapIndent,
+    tab_width: usize,
+) -> usize {
     let tabs = match mode {
         WrapIndent::None => return 0,
         WrapIndent::Same => 0,
@@ -134,14 +140,15 @@ fn continuation_indent(text: &str, cols: usize, hints: &[Inlay], mode: WrapInden
     if body.is_empty() {
         return 0;
     }
+    let tab_width = tab_width.max(1);
     // Source tabs have the same fixed width as the grid. Additional indent
     // levels advance to the next tab stop, including from a partial indent.
     let mut indent = text[..text.len() - body.len()]
         .bytes()
-        .map(|c| if c == b'\t' { TAB.len() } else { 1 })
+        .map(|c| if c == b'\t' { tab_width } else { 1 })
         .sum::<usize>();
     for _ in 0..tabs {
-        indent += TAB.len() - indent % TAB.len();
+        indent += tab_width - indent % tab_width;
     }
     let reserve = hints.iter().map(Inlay::cells).max().map_or(2, |n| n + 4);
     if indent.saturating_add(reserve) <= cols {
@@ -155,10 +162,12 @@ fn wrap_line(
     text: &str,
     cols: usize,
     rules: WrapRules,
+    tab_width: usize,
     visible: usize,
     offset: usize,
     hints: &[Inlay],
 ) -> Option<WrappedLine> {
+    let tab_width = tab_width.max(1);
     // Non-tab graphemes cannot take more cells than their UTF-8 byte length.
     if hints.is_empty()
         && text.len() <= cols
@@ -167,7 +176,7 @@ fn wrap_line(
     {
         return None;
     }
-    let indent = continuation_indent(text, cols, hints, rules.indent);
+    let indent = continuation_indent(text, cols, hints, rules.indent, tab_width);
     let mut cuts = vec![];
     let mut previous = Class::Text;
     let mut used = 0usize;
@@ -211,12 +220,17 @@ fn wrap_line(
                 byte,
                 char::from(c),
                 1,
-                if c == b'\t' { TAB.len() } else { 1 },
+                if c == b'\t' { tab_width } else { 1 },
             );
         }
     } else {
         for (byte, g) in text.grapheme_indices(true) {
-            push(byte, g.chars().next().unwrap(), g.len(), width(g));
+            push(
+                byte,
+                g.chars().next().unwrap(),
+                g.len(),
+                width_with_tab(g, tab_width),
+            );
         }
     }
     (!cuts.is_empty()).then_some(WrappedLine {
@@ -236,13 +250,21 @@ fn bounds(doc: &Document, folds: &Folds, line: usize) -> (usize, usize) {
 pub(super) struct Projection {
     cols: usize,
     rules: WrapRules,
+    pub(super) tab_width: usize,
     generation: u64,
     count: usize,
     blocks: Vec<Block>,
 }
 
 impl Projection {
-    fn new(doc: &Document, folds: &Folds, cols: usize, rules: WrapRules, hints: &[Inlay]) -> Self {
+    fn new(
+        doc: &Document,
+        folds: &Folds,
+        cols: usize,
+        rules: WrapRules,
+        tab_width: usize,
+        hints: &[Inlay],
+    ) -> Self {
         let count = folds.visible(doc.line_count());
         let mut blocks = Vec::with_capacity(count.div_ceil(BLOCK));
         let mut extra = 0;
@@ -257,6 +279,7 @@ impl Projection {
                     &doc.text[start..end],
                     cols,
                     rules,
+                    tab_width,
                     index - first,
                     start,
                     inlays::between(hints, start, end),
@@ -271,6 +294,7 @@ impl Projection {
         Self {
             cols,
             rules,
+            tab_width,
             generation: folds.generation,
             count: count + extra,
             blocks,
@@ -296,6 +320,7 @@ impl Projection {
             &doc.text[start..end],
             self.cols,
             self.rules,
+            self.tab_width,
             local,
             start,
             inlays::between(hints, start, end),
@@ -410,13 +435,13 @@ impl Editor {
     /// None disables wrapping even if a viewport is measured later.
     pub fn configure_wrap(&mut self, doc: &Document, cols: Option<usize>, rules: WrapRules) {
         let cols = cols.map(|n| n.max(1));
+        let tab_width = self.indent_options.width();
         self.resync(doc);
         self.wrap_rules = rules;
         if self.wrap.as_ref().map(|w| w.cols) == cols
-            && self
-                .wrap
-                .as_ref()
-                .is_none_or(|w| w.rules.break_key() == rules.break_key())
+            && self.wrap.as_ref().is_none_or(|w| {
+                w.rules.break_key() == rules.break_key() && w.tab_width == tab_width
+            })
         {
             if let Some(wrap) = &mut self.wrap {
                 wrap.rules = rules;
@@ -433,6 +458,7 @@ impl Editor {
                 &self.folds,
                 width,
                 rules,
+                tab_width,
                 self.injections.current(doc),
             ))
         });
@@ -478,6 +504,7 @@ impl Editor {
                 ^ self.injections.serial.rotate_left(32)
                 ^ self.lens_serial().rotate_left(16)
                 ^ self.zone_serial().rotate_left(48)
+                ^ (self.indent_options.width() as u64).rotate_left(24)
                 ^ self.wrap.as_ref().map_or(0, |w| w.rules.layout_bits()),
         )
     }
@@ -507,13 +534,15 @@ impl Editor {
         } = anchor;
         let physical = physical.min(doc.line_count() - 1);
         let visible = self.folds.visible(physical);
+        let tab_width = self.indent_options.width();
         let row = if let Some(wrap) = self.wrap.as_mut() {
-            if wrap.generation != self.folds.generation {
+            if wrap.generation != self.folds.generation || wrap.tab_width != tab_width {
                 **wrap = Projection::new(
                     doc,
                     &self.folds,
                     wrap.cols,
                     wrap.rules,
+                    tab_width,
                     self.injections.current(doc),
                 );
             }
@@ -565,15 +594,35 @@ impl Editor {
         doc: &Document,
         read: impl FnOnce(&Folds, Option<&Projection>) -> R,
     ) -> R {
+        let tab_width = self.indent_options.width();
         if self.folds.current(doc) {
-            return read(&self.folds, self.wrap.as_deref());
+            if self.wrap.as_ref().is_none_or(|w| w.tab_width == tab_width) {
+                return read(&self.folds, self.wrap.as_deref());
+            }
+            let projection = self.wrap.as_ref().map(|w| {
+                Projection::new(
+                    doc,
+                    &self.folds,
+                    w.cols,
+                    w.rules,
+                    tab_width,
+                    self.injections.current(doc),
+                )
+            });
+            return read(&self.folds, projection.as_ref());
         }
         let mut folds = Folds::default();
         folds.sync(doc);
-        let projection = self
-            .wrap
-            .as_ref()
-            .map(|w| Projection::new(doc, &folds, w.cols, w.rules, self.injections.current(doc)));
+        let projection = self.wrap.as_ref().map(|w| {
+            Projection::new(
+                doc,
+                &folds,
+                w.cols,
+                w.rules,
+                tab_width,
+                self.injections.current(doc),
+            )
+        });
         read(&folds, projection.as_ref())
     }
 
@@ -811,11 +860,15 @@ mod tests {
         e.resize_wrap(&d, 9);
         assert!(rows(&e, &d).iter().all(|row| row.indent == 0));
         assert_eq!(
-            continuation_indent("\tword", 12, &[], WrapIndent::Indent),
+            continuation_indent("\tword", 12, &[], WrapIndent::Indent, 4),
             8
         );
         assert_eq!(
-            continuation_indent("   ", 12, &[], WrapIndent::DeepIndent),
+            continuation_indent("\tword", 24, &[], WrapIndent::Indent, 8),
+            16
+        );
+        assert_eq!(
+            continuation_indent("   ", 12, &[], WrapIndent::DeepIndent, 4),
             0
         );
     }
@@ -1275,6 +1328,46 @@ mod tests {
         let (mut e, d) = fixture("  123456789", 6);
         e.column_select(&d, (0, 2), (1, 4));
         assert_eq!(e.clipboard_parts(&d).unwrap(), ["12", "56"]);
+    }
+
+    #[test]
+    fn custom_tab_width_updates_display_column_wrap_cuts_and_vertical_motion() {
+        let mut tabs = Tabs::default();
+        tabs.open("main.go".into(), "\tabcdef\n        xyz\n".into());
+        let doc = tabs.docs.pop().unwrap();
+        let mut ed = Editor::default();
+        ed.set_indent_options(IndentOptions::new(8, false));
+        ed.resync(&doc);
+
+        let first = ed.screen_row(&doc, 0).unwrap();
+        assert_eq!(ed.display_column(&doc, first, 1), 8);
+        assert_eq!(ed.byte_in_row(&doc, first, 2, true), (0, 0));
+        assert_eq!(ed.byte_in_row(&doc, first, 8, true), (1, 8));
+
+        // Vertical motion from byte 1 ('a' at display column 8) lands on 'x' (byte 16) on line 2.
+        ed.set_head(1, false);
+        ed.move_cursor(&doc, Down, false, 10);
+        assert_eq!(ed.head, doc.text.find("xyz").unwrap());
+
+        // Soft wrapping at 12 columns breaks `\tabcdef` (8 + 6 = 14 cells) after `\tabcd`
+        // and gives the continuation row an 8-cell hanging indent.
+        let key_before = ed.layout_key();
+        ed.set_wrap(&doc, Some(12));
+        assert_ne!(ed.layout_key(), key_before);
+        let wrapped = rows(&ed, &doc);
+        assert_eq!(&doc.text[wrapped[0].start..wrapped[0].end], "\tabcd");
+        assert_eq!(&doc.text[wrapped[1].start..wrapped[1].end], "ef");
+        assert_eq!(wrapped[1].indent, 8);
+        assert_eq!(ed.display_column(&doc, wrapped[1], wrapped[1].start), 8);
+
+        // Changing tab width to 2 immediately updates layout_key, projection, and display_column.
+        let key_8 = ed.layout_key();
+        ed.set_indent_options(IndentOptions::new(2, false));
+        assert_ne!(ed.layout_key(), key_8);
+        assert_eq!(ed.row_count(&doc), 3);
+        let row0 = ed.screen_row(&doc, 0).unwrap();
+        assert_eq!(&doc.text[row0.start..row0.end], "\tabcdef");
+        assert_eq!(ed.display_column(&doc, row0, 1), 2);
     }
 }
 

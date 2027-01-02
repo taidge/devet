@@ -308,7 +308,8 @@ impl Editor {
         if let Some(wrap) = &mut self.wrap
             && self.folds.current(doc)
         {
-            if same_version || old.is_empty() {
+            let tab_width = self.indent_options.width();
+            if (same_version || old.is_empty()) && wrap.tab_width == tab_width {
                 let mut changed = std::collections::BTreeSet::new();
                 for h in old.iter().chain(&self.injections.hints) {
                     changed.insert(self.folds.line_of(h.byte));
@@ -322,6 +323,7 @@ impl Editor {
                     &self.folds,
                     wrap.cols,
                     wrap.rules,
+                    tab_width,
                     &self.injections.hints,
                 );
             }
@@ -336,6 +338,7 @@ impl Editor {
         between(self.injections.current(doc), start, end)
     }
     pub fn display_column(&self, doc: &Document, row: ScreenRow, head: usize) -> usize {
+        let tab_width = self.indent_options.width();
         let end = head.clamp(row.start, row.end);
         let injected = self
             .inlays(doc, row.start, end)
@@ -347,7 +350,7 @@ impl Editor {
             + injected
             + doc.text[row.start..end]
                 .graphemes(true)
-                .map(width)
+                .map(|g| width_with_tab(g, tab_width))
                 .sum::<usize>()
     }
     pub(in crate::kernel) fn byte_in_row(
@@ -357,6 +360,7 @@ impl Editor {
         target: usize,
         nearest: bool,
     ) -> (usize, usize) {
+        let tab_width = self.indent_options.width();
         let mut col = row.indent;
         let mut hints = self.inlays(doc, row.start, row.end).iter().peekable();
         for (offset, g) in doc.text[row.start..row.end].grapheme_indices(true) {
@@ -364,7 +368,7 @@ impl Editor {
             if let Some(h) = hints.next_if(|h| h.byte == at) {
                 col += h.cells();
             }
-            let n = width(g);
+            let n = width_with_tab(g, tab_width);
             if target < col + if nearest { n.div_ceil(2) } else { n } {
                 return (at, col);
             }
