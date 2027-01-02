@@ -94,14 +94,29 @@ pub fn load(root: &Path, path: &Path) -> Result<Merge, String> {
         return Err("Expected an absolute repository root".into());
     }
     let relative = checked_path(path.to_str().ok_or("Non-UTF-8 conflict path")?)?;
-    let path = root.join(&relative);
+    let full_path = root.join(&relative);
     let index = unmerged(root, &relative)?;
     let ids = stages(&index, &relative)?;
     let original = disk(root, &relative)?;
-    let mut conflicts = parse(&original)?;
     let current = blob(root, ids[1].ok_or("Missing current file in index")?)?;
     let incoming = blob(root, ids[2].ok_or("Missing incoming file in index")?)?;
     let base_text = ids[0].map(|id| blob(root, id)).transpose()?;
+    assemble(
+        root, relative, full_path, index, original, base_text, current, incoming,
+    )
+}
+
+pub(crate) fn assemble(
+    root: &Path,
+    relative: PathBuf,
+    path: PathBuf,
+    index: Vec<u8>,
+    original: String,
+    base_text: Option<String>,
+    current: String,
+    incoming: String,
+) -> Result<Merge, String> {
+    let mut conflicts = parse(&original)?;
     if let Some(base) = &base_text {
         if conflicts.iter().any(|c| c.base.is_none()) {
             recover_base(&original, &mut conflicts, base, &current, &incoming);
@@ -135,18 +150,37 @@ pub fn load(root: &Path, path: &Path) -> Result<Merge, String> {
 }
 
 impl Merge {
-    /// Compare only this path's unmerged stages (modes, blob IDs and stage
-    /// numbers). Staging another file does not invalidate a pending review.
-    pub fn verify(&self) -> Result<(), String> {
-        if self.path != self.root.join(&self.relative)
-            || disk(&self.root, &self.relative)? != self.original
-        {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn relative_path(&self) -> &Path {
+        &self.relative
+    }
+
+    pub(crate) fn verify_against(
+        &self,
+        current_text: &str,
+        current_index: &[u8],
+    ) -> Result<(), String> {
+        if current_text != self.original {
             return Err("Conflict changed on disk. Reopen the merge editor.".into());
         }
-        if unmerged(&self.root, &self.relative)? != self.index {
+        if current_index != self.index {
             return Err("Conflict stages changed. Reopen the merge editor.".into());
         }
         Ok(())
+    }
+
+    /// Compare only this path's unmerged stages (modes, blob IDs and stage
+    /// numbers). Staging another file does not invalidate a pending review.
+    pub fn verify(&self) -> Result<(), String> {
+        if self.path != self.root.join(&self.relative) {
+            return Err("Conflict changed on disk. Reopen the merge editor.".into());
+        }
+        let current_text = disk(&self.root, &self.relative)?;
+        let current_index = unmerged(&self.root, &self.relative)?;
+        self.verify_against(&current_text, &current_index)
     }
 
     pub fn render(&self, choices: &[Option<Choice>]) -> Result<String, String> {
@@ -195,6 +229,10 @@ fn unmerged(root: &Path, path: &Path) -> Result<Vec<u8>, String> {
         return Err("This file is no longer conflicted in the index".into());
     }
     Ok(data)
+}
+
+pub(crate) fn stages_for<'a>(data: &'a [u8], path: &Path) -> Result<[Option<&'a str>; 3], String> {
+    stages(data, path)
 }
 
 fn stages<'a>(data: &'a [u8], path: &Path) -> Result<[Option<&'a str>; 3], String> {
@@ -286,8 +324,13 @@ struct Block {
     middle: Option<Range<usize>>,
 }
 
+/// Return whether `text` still contains well-formed unresolved Git conflict blocks.
+pub fn has_conflict_markers(text: &str) -> bool {
+    parse(text).is_ok()
+}
+
 pub(super) fn has_unresolved_blocks(root: &Path, path: &Path) -> bool {
-    disk(root, path).is_ok_and(|s| parse(&s).is_ok())
+    disk(root, path).is_ok_and(|s| has_conflict_markers(&s))
 }
 
 /// Parse a marker after the caller has removed the line ending.

@@ -2,8 +2,13 @@
 //! Native hosts use `LocalTransport`; SSH or WSL hosts can execute `CommandSpec`
 //! over a remote channel while sharing hunk extraction and index verification.
 use crate::{
-    Change, Group, Hunk, Patch, Status, command, communicate_limited, integration, merge,
+    Change, Group, Hunk, Patch, Status,
+    artifacts::{self, Catalog},
+    command, communicate_limited, integration,
+    merge::{self, Merge},
     parse_editable_patch, parse_porcelain_v2,
+    stash::{self, Entry as StashEntry},
+    stash_preview,
 };
 use std::path::{Component, Path};
 
@@ -22,11 +27,12 @@ pub const CLEARED_ENV: [&str; 6] = [
 ];
 
 /// Non-interactive, lock-free environment defaults for read and index commands.
-pub const FIXED_ENV: [(&str, &str); 4] = [
+pub const FIXED_ENV: [(&str, &str); 5] = [
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GIT_OPTIONAL_LOCKS", "0"),
     ("GIT_NO_LAZY_FETCH", "1"),
     ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ("LC_ALL", "C"),
 ];
 
 /// Global flags prepended before subcommand arguments.
@@ -204,6 +210,121 @@ impl CommandSpec {
             max_mib: BLOB_MAX_MIB,
         })
     }
+
+    pub fn for_each_ref() -> Self {
+        Self::read(artifacts::reader::FOR_EACH_REF_ARGS)
+    }
+
+    pub fn peel_tags(tags_stdin: Vec<u8>) -> Self {
+        Self {
+            args: vec![
+                "cat-file".into(),
+                "--batch-check=%(objectname) %(objecttype)".into(),
+            ],
+            stdin: Some(tags_stdin),
+            allow_exit_one: false,
+            max_mib: DEFAULT_MAX_MIB,
+        }
+    }
+
+    pub fn commit_metadata(oids_stdin: Vec<u8>) -> Self {
+        let mut args: Vec<String> = artifacts::reader::COMMIT_METADATA_ARGS
+            .into_iter()
+            .map(String::from)
+            .collect();
+        args.push("--stdin".into());
+        Self {
+            args,
+            stdin: Some(oids_stdin),
+            allow_exit_one: false,
+            max_mib: DEFAULT_MAX_MIB,
+        }
+    }
+
+    pub fn stash_symbolic_ref() -> Self {
+        Self {
+            args: vec!["symbolic-ref".into(), "--quiet".into(), "refs/stash".into()],
+            stdin: None,
+            allow_exit_one: true,
+            max_mib: 1,
+        }
+    }
+
+    pub fn stash_list() -> Self {
+        let mut args: Vec<String> = [
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "stash.index=false",
+            "-c",
+            "rerere.enabled=false",
+            "-c",
+            "log.showSignature=false",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        args.extend(stash::STASH_LIST_ARGS.into_iter().map(String::from));
+        Self::read(args)
+    }
+
+    pub fn stash_parents(oid: &str) -> Result<Self, String> {
+        validate_oid(oid)?;
+        Ok(Self::read([
+            "-c",
+            "log.showSignature=false",
+            "rev-list",
+            "--parents",
+            "-1",
+            oid,
+            "--",
+        ]))
+    }
+
+    pub fn stash_diff_tree(revs: &[&str]) -> Result<Self, String> {
+        if revs.is_empty() || revs.len() > 2 {
+            return Err("Invalid stash diff-tree revision arity".into());
+        }
+        for rev in revs {
+            validate_oid(rev)?;
+        }
+        let mut args: Vec<String> = stash_preview::DIFF_TREE_PREFIX
+            .into_iter()
+            .map(String::from)
+            .collect();
+        args.extend(revs.iter().copied().map(String::from));
+        args.push("--".into());
+        Ok(Self::read(args))
+    }
+
+    pub fn unmerged_index(relative_path: &Path) -> Result<Self, String> {
+        let name = repo_relative_path(relative_path)?;
+        Ok(Self::read([
+            "ls-files",
+            "--unmerged",
+            "--full-name",
+            "-z",
+            "--",
+            &name,
+        ]))
+    }
+
+    pub fn blob_oid(oid: &str) -> Result<Self, String> {
+        validate_oid(oid)?;
+        Ok(Self {
+            args: vec!["cat-file".into(), "blob".into(), oid.to_owned()],
+            stdin: None,
+            allow_exit_one: false,
+            max_mib: BLOB_MAX_MIB,
+        })
+    }
+}
+
+fn validate_oid(oid: &str) -> Result<(), String> {
+    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid Git object ID".into());
+    }
+    Ok(())
 }
 
 /// Execution backend for Git commands against a local or remote worktree.
@@ -234,6 +355,7 @@ impl GitTransport for LocalTransport {
         let mut cmd = command(root);
         cmd.env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("LC_ALL", "C")
             .args(&spec.args);
         communicate_limited(
             &mut cmd,
@@ -341,10 +463,113 @@ pub fn index_text(
     relative_path: &Path,
 ) -> Result<String, String> {
     let data = transport.execute(root, &CommandSpec::index_blob(relative_path)?)?;
+    decode_utf8_blob(data, "Index blob")
+}
+
+fn decode_utf8_blob(data: Vec<u8>, kind: &str) -> Result<String, String> {
     if data.contains(&0) {
-        return Err("Binary file in index".into());
+        return Err(format!("Binary file in {kind}"));
     }
-    String::from_utf8(data).map_err(|_| "Index blob is not UTF-8".into())
+    String::from_utf8(data).map_err(|_| format!("{kind} is not UTF-8"))
+}
+
+/// Read the race-verified branch, remote-branch, and tag `Catalog` over `transport`.
+pub fn catalog(transport: &impl GitTransport, root: &Path) -> Result<Catalog, String> {
+    let read_refs = || {
+        let bytes = transport.execute(root, &CommandSpec::for_each_ref())?;
+        String::from_utf8(bytes).map_err(|_| "Git returned a non-UTF-8 reference".into())
+    };
+    artifacts::reader::read_catalog_with(
+        read_refs,
+        |tags_stdin| transport.execute(root, &CommandSpec::peel_tags(tags_stdin)),
+        |stdin| transport.execute(root, &CommandSpec::commit_metadata(stdin)),
+    )
+}
+
+/// List all stash entries over `transport`, rejecting symbolic `refs/stash` refs.
+pub fn stashes(transport: &impl GitTransport, root: &Path) -> Result<Vec<StashEntry>, String> {
+    if !transport
+        .execute(root, &CommandSpec::stash_symbolic_ref())?
+        .is_empty()
+    {
+        return Err("Cannot manage a symbolic stash reference.".into());
+    }
+    let bytes = transport.execute(root, &CommandSpec::stash_list())?;
+    stash::parse_list(&bytes)
+}
+
+/// Render a three-section (`Staged changes`, `Unstaged changes`, `Untracked files`)
+/// unified diff `Patch` for a `StashEntry` over `transport`.
+pub fn stash_patch(
+    transport: &impl GitTransport,
+    root: &Path,
+    entry: &StashEntry,
+) -> Result<Patch, String> {
+    stash_preview::read_with(
+        entry,
+        || stashes(transport, root),
+        |id| transport.execute(root, &CommandSpec::stash_parents(id)?),
+        |revs| transport.execute(root, &CommandSpec::stash_diff_tree(revs)?),
+    )
+}
+
+/// Load a three-way `Merge` conflict snapshot (stages 1, 2, 3, recovered ancestor,
+/// and smart/side projection anchors) over `transport` given the remote worktree's
+/// conflicted UTF-8 `worktree_text` (fetched via SFTP or VFS).
+pub fn load_merge(
+    transport: &impl GitTransport,
+    root: &Path,
+    relative_path: &Path,
+    worktree_text: &str,
+) -> Result<Merge, String> {
+    if worktree_text.contains('\0') {
+        return Err("Cannot merge binary files".into());
+    }
+    if worktree_text.len() as u64 > BLOB_MAX_MIB * 1024 * 1024 {
+        return Err("Conflict exceeds 2 MiB".into());
+    }
+    let rel_str = repo_relative_path(relative_path)?;
+    let relative = std::path::PathBuf::from(&rel_str);
+    let index = transport.execute(root, &CommandSpec::unmerged_index(&relative)?)?;
+    if index.is_empty() {
+        return Err("This file is no longer conflicted in the index".into());
+    }
+    let ids = merge::stages_for(&index, &relative)?;
+    let read_stage = |oid: &str| -> Result<String, String> {
+        let raw = transport.execute(root, &CommandSpec::blob_oid(oid)?)?;
+        decode_utf8_blob(raw, "Conflict stage")
+    };
+    let current = read_stage(ids[1].ok_or("Missing current file in index")?)?;
+    let incoming = read_stage(ids[2].ok_or("Missing incoming file in index")?)?;
+    let base_text = ids[0].map(read_stage).transpose()?;
+    let full_path = root.join(&relative);
+    merge::assemble(
+        root,
+        relative,
+        full_path,
+        index,
+        worktree_text.to_owned(),
+        base_text,
+        current,
+        incoming,
+    )
+}
+
+/// Verify that neither the remote worktree conflict file nor its unmerged index
+/// stages changed before saving a resolved `Merge`.
+pub fn verify_merge(
+    transport: &impl GitTransport,
+    merge: &Merge,
+    current_worktree_text: &str,
+) -> Result<(), String> {
+    let current_index = transport.execute(
+        merge.root(),
+        &CommandSpec::unmerged_index(merge.relative_path())?,
+    )?;
+    if current_index.is_empty() {
+        return Err("Conflict stages changed. Reopen the merge editor.".into());
+    }
+    merge.verify_against(current_worktree_text, &current_index)
 }
 
 #[cfg(test)]
@@ -505,10 +730,106 @@ mod tests {
         assert!(CommandSpec::index_blob(Path::new("/etc/passwd")).is_err());
         assert!(CommandSpec::commit("   ").is_err());
         assert!(CommandSpec::commit("bad\0msg").is_err());
+        assert!(CommandSpec::blob_oid("--flag").is_err());
+        assert!(CommandSpec::stash_parents("not-an-oid").is_err());
+        assert!(CommandSpec::stash_diff_tree(&[]).is_err());
         assert!(
             CommandSpec::toplevel()
                 .full_args()
                 .starts_with(&["--no-pager".to_owned(), "--literal-pathspecs".to_owned()])
         );
+    }
+
+    #[test]
+    fn remote_transport_reads_ref_catalog_stash_previews_and_three_way_merge_conflicts() {
+        let dir = fixture();
+        let disk = dir.path();
+        let run_git = |args: &[&str]| {
+            crate::output(
+                crate::command(disk)
+                    .args(["-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false"])
+                    .args(args),
+                false,
+            )
+            .unwrap()
+        };
+
+        fs::create_dir_all(disk.join("src")).unwrap();
+        let app_file = disk.join("src/app.rs");
+        fs::write(&app_file, "fn port() -> u16 {\n    80\n}\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-qm", "base commit"]);
+        run_git(&["tag", "v0.1.0"]);
+        run_git(&["tag", "-a", "-m", "release tag", "v0.2.0"]);
+
+        let ssh = SimulatedSshTransport {
+            actual_root: disk.to_owned(),
+            virtual_root: PathBuf::from("/srv/remote-repo"),
+            active_operation: Cell::new(false),
+            calls: Cell::new(0),
+        };
+        let vroot = Path::new("/srv/remote-repo");
+
+        // 1. Catalog over remote transport.
+        let cat = catalog(&ssh, vroot).unwrap();
+        let ref_names: Vec<&str> = cat
+            .entries
+            .iter()
+            .map(|e| e.reference.name.as_str())
+            .collect();
+        assert!(ref_names.contains(&"v0.1.0"), "{ref_names:?}");
+        assert!(ref_names.contains(&"v0.2.0"), "{ref_names:?}");
+        assert!(cat.entries.iter().any(|e| e.current));
+
+        // 2. Stash list and 3-section preview over remote transport.
+        fs::write(&app_file, "fn port() -> u16 {\n    443\n}\n").unwrap();
+        run_git(&["add", "src/app.rs"]);
+        fs::write(&app_file, "fn port() -> u16 {\n    8443\n}\n").unwrap();
+        fs::write(disk.join("extra.txt"), "untracked\n").unwrap();
+        run_git(&[
+            "--no-literal-pathspecs",
+            "stash",
+            "push",
+            "-u",
+            "-m",
+            "wip remote",
+        ]);
+        let list = stashes(&ssh, vroot).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].message.contains("wip remote"));
+        let preview = stash_patch(&ssh, vroot, &list[0]).unwrap();
+        let sections: Vec<&str> = preview
+            .lines
+            .iter()
+            .filter(|l| l.style == "stash-section")
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(
+            sections,
+            ["Staged changes", "Unstaged changes", "Untracked files"]
+        );
+
+        // 3. Three-way merge conflict snapshot & verification over remote transport.
+        run_git(&["checkout", "-qb", "topic"]);
+        fs::write(&app_file, "fn port() -> u16 {\n    9000\n}\n").unwrap();
+        run_git(&["commit", "-qam", "topic port"]);
+        run_git(&["checkout", "-q", "-"]);
+        fs::write(&app_file, "fn port() -> u16 {\n    8080\n}\n").unwrap();
+        run_git(&["commit", "-qam", "main port"]);
+        let _ = crate::command(disk).args(["merge", "topic"]).output();
+
+        let conflicted_text = fs::read_to_string(&app_file).unwrap();
+        assert!(merge::has_conflict_markers(&conflicted_text));
+        let loaded = load_merge(&ssh, vroot, Path::new("src/app.rs"), &conflicted_text).unwrap();
+        assert_eq!(loaded.conflicts.len(), 1);
+        assert!(loaded.base_text.as_deref().unwrap().contains("80"));
+        assert!(loaded.current_text.contains("8080"));
+        assert!(loaded.incoming_text.contains("9000"));
+        verify_merge(&ssh, &loaded, &conflicted_text).unwrap();
+        assert!(verify_merge(&ssh, &loaded, "tampered").is_err());
+
+        let resolved = loaded.render(&[Some(merge::Choice::Incoming)]).unwrap();
+        assert!(!merge::has_conflict_markers(&resolved));
+        assert!(resolved.contains("9000"));
     }
 }

@@ -172,32 +172,19 @@ fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     output(git(root).args(args), false)
 }
 
-pub fn list(root: &Path) -> Result<Vec<Entry>, String> {
-    crate::discovery::checked_root(root)?;
-    // Reject a symbolic refs/stash, including a dangling one, before
-    // running a command which might dereference it.
-    if !output(
-        git(root).args(["symbolic-ref", "--quiet", "refs/stash"]),
-        true,
-    )?
-    .is_empty()
-    {
-        return Err("Cannot manage a symbolic stash reference.".into());
-    }
-    let bytes = read(
-        root,
-        &[
-            "stash",
-            "list",
-            "--no-patch",
-            "--no-color",
-            "--no-decorate",
-            "--no-notes",
-            "--format=%H%x09%gs",
-        ],
-    )?;
+pub(crate) const STASH_LIST_ARGS: [&str; 7] = [
+    "stash",
+    "list",
+    "--no-patch",
+    "--no-color",
+    "--no-decorate",
+    "--no-notes",
+    "--format=%H%x09%gs",
+];
+
+pub(crate) fn parse_list(bytes: &[u8]) -> Result<Vec<Entry>, String> {
     let mut result = Vec::new();
-    for (index, line) in std::str::from_utf8(&bytes)
+    for (index, line) in std::str::from_utf8(bytes)
         .map_err(|_| INVALID)?
         .lines()
         .enumerate()
@@ -213,6 +200,22 @@ pub fn list(root: &Path) -> Result<Vec<Entry>, String> {
         });
     }
     Ok(result)
+}
+
+pub fn list(root: &Path) -> Result<Vec<Entry>, String> {
+    crate::discovery::checked_root(root)?;
+    // Reject a symbolic refs/stash, including a dangling one, before
+    // running a command which might dereference it.
+    if !output(
+        git(root).args(["symbolic-ref", "--quiet", "refs/stash"]),
+        true,
+    )?
+    .is_empty()
+    {
+        return Err("Cannot manage a symbolic stash reference.".into());
+    }
+    let bytes = read(root, &STASH_LIST_ARGS)?;
+    parse_list(&bytes)
 }
 
 fn key() -> &'static RandomState {

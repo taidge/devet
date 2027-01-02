@@ -6,17 +6,49 @@ use crate::{
 };
 use std::path::Path;
 
+pub(crate) const DIFF_TREE_PREFIX: [&str; 13] = [
+    "-c",
+    "core.quotePath=false",
+    "diff-tree",
+    "--root",
+    "-r",
+    "--no-commit-id",
+    "--patch",
+    "--no-color",
+    "--no-textconv",
+    "--no-ext-diff",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--ignore-submodules=none",
+];
+
 pub(super) fn read(root: &Path, entry: &Entry) -> Result<Patch, String> {
+    read_with(
+        entry,
+        || stash::list(root),
+        |id| {
+            output(
+                git(root).args(["rev-list", "--parents", "-1", id, "--"]),
+                false,
+            )
+        },
+        |revs| output(git(root).args(DIFF_TREE_PREFIX).args(revs).arg("--"), false),
+    )
+}
+
+pub(crate) fn read_with(
+    entry: &Entry,
+    list_stashes: impl FnOnce() -> Result<Vec<Entry>, String>,
+    rev_parents: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+    mut diff_section: impl FnMut(&[&str]) -> Result<Vec<u8>, String>,
+) -> Result<Patch, String> {
     // Resolve the mutable index once. Every subsequent read uses the commit
     // object, so concurrent pushes cannot mix contents from different entries.
-    if stash::list(root)?.get(entry.index) != Some(entry) {
+    if list_stashes()?.get(entry.index) != Some(entry) {
         return Err("Stash list changed. Select the entry again.".into());
     }
     let id = entry.oid.as_str();
-    let parents = output(
-        git(root).args(["rev-list", "--parents", "-1", id, "--"]),
-        false,
-    )?;
+    let parents = rev_parents(id)?;
     let parts: Vec<_> = std::str::from_utf8(&parents)
         .map_err(|_| "Invalid stash metadata")?
         .split_whitespace()
@@ -28,27 +60,7 @@ pub(super) fn read(root: &Path, entry: &Entry) -> Result<Patch, String> {
     };
     let mut preview = String::new();
     let mut section = |title: &str, args: &[&str]| -> Result<(), String> {
-        let bytes = output(
-            git(root)
-                .args([
-                    "-c",
-                    "core.quotePath=false",
-                    "diff-tree",
-                    "--root",
-                    "-r",
-                    "--no-commit-id",
-                    "--patch",
-                    "--no-color",
-                    "--no-textconv",
-                    "--no-ext-diff",
-                    "--src-prefix=a/",
-                    "--dst-prefix=b/",
-                    "--ignore-submodules=none",
-                ])
-                .args(args)
-                .arg("--"),
-            false,
-        )?;
+        let bytes = diff_section(args)?;
         if !bytes.is_empty() {
             preview.push_str(title);
             preview.push('\n');

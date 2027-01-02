@@ -10,9 +10,60 @@ use std::{
     path::Path,
 };
 
+pub(crate) const FOR_EACH_REF_ARGS: [&str; 6] = [
+    "for-each-ref",
+    "--sort=refname",
+    concat!(
+        "--format=%(refname)%09%(symref)%09%(objectname)%09%(objecttype)",
+        "%00%(HEAD)%09%(upstream:short)%09%(upstream:track,nobracket)"
+    ),
+    "refs/heads/",
+    "refs/remotes/",
+    "refs/tags/",
+];
+
+pub(crate) const COMMIT_METADATA_ARGS: [&str; 10] = [
+    "-c",
+    "log.showSignature=false",
+    "log",
+    "--no-walk=unsorted",
+    "--no-decorate",
+    "--no-notes",
+    "--no-patch",
+    "--encoding=UTF-8",
+    "-z",
+    "--format=tformat:%H%x00%ct%x00%s",
+];
+
 pub fn read(root: &Path) -> Result<Catalog, String> {
     let snapshot = refs(root)?;
     catalog(root, &snapshot)
+}
+
+fn catalog(root: &Path, snapshot: &str) -> Result<Catalog, String> {
+    build_catalog_from_snapshot(
+        snapshot,
+        |input| {
+            communicate(
+                command(root)
+                    .env("GIT_NO_LAZY_FETCH", "1")
+                    .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]),
+                false,
+                Some(input),
+            )
+        },
+        |stdin| {
+            communicate(
+                command(root)
+                    .env("GIT_NO_LAZY_FETCH", "1")
+                    .args(COMMIT_METADATA_ARGS)
+                    .arg("--stdin"),
+                false,
+                Some(stdin),
+            )
+        },
+        || refs(root),
+    )
 }
 
 fn refs(root: &Path) -> Result<String, String> {
@@ -22,23 +73,27 @@ fn refs(root: &Path) -> Result<String, String> {
         command(root)
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("LC_ALL", "C")
-            .args([
-                "for-each-ref",
-                "--sort=refname",
-                concat!(
-                    "--format=%(refname)%09%(symref)%09%(objectname)%09%(objecttype)",
-                    "%00%(HEAD)%09%(upstream:short)%09%(upstream:track,nobracket)"
-                ),
-                "refs/heads/",
-                "refs/remotes/",
-                "refs/tags/",
-            ]),
+            .args(FOR_EACH_REF_ARGS),
         false,
     )?;
     String::from_utf8(bytes).map_err(|_| "Git returned a non-UTF-8 reference".into())
 }
 
-fn catalog(root: &Path, snapshot: &str) -> Result<Catalog, String> {
+pub(crate) fn read_catalog_with(
+    mut read_refs: impl FnMut() -> Result<String, String>,
+    peel_tags: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,
+    load_commits: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,
+) -> Result<Catalog, String> {
+    let snapshot = read_refs()?;
+    build_catalog_from_snapshot(&snapshot, peel_tags, load_commits, read_refs)
+}
+
+fn build_catalog_from_snapshot(
+    snapshot: &str,
+    peel_tags: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,
+    load_commits: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,
+    mut reread_refs: impl FnMut() -> Result<String, String>,
+) -> Result<Catalog, String> {
     let mut details = HashMap::new();
     let mut rows = Vec::new();
     for row in snapshot.lines() {
@@ -60,11 +115,11 @@ fn catalog(root: &Path, snapshot: &str) -> Result<Catalog, String> {
         }
         rows.push(raw);
     }
-    let references = history::parse_references(root, rows.into_iter())?;
-    let metadata = commits(root, &references)?;
+    let references = history::parse_references_with(rows.into_iter(), peel_tags)?;
+    let metadata = commits_with(&references, load_commits)?;
     // A concurrent fetch, checkout or upstream change can make a previously
     // valid action target stale even if its peeled commit is unchanged.
-    if refs(root)? != snapshot {
+    if reread_refs()? != snapshot {
         return Err("Git references changed while reading. Refresh to try again.".into());
     }
 
@@ -97,9 +152,9 @@ fn catalog(root: &Path, snapshot: &str) -> Result<Catalog, String> {
     Ok(Catalog { entries })
 }
 
-fn commits(
-    root: &Path,
+fn commits_with(
     references: &[Reference],
+    load_commits: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,
 ) -> Result<HashMap<String, (i64, String)>, String> {
     let mut metadata = HashMap::new();
     if references.is_empty() {
@@ -115,23 +170,7 @@ fn commits(
             input.push(b'\n');
         }
     }
-    let bytes = communicate(
-        command(root).env("GIT_NO_LAZY_FETCH", "1").args([
-            "-c",
-            "log.showSignature=false",
-            "log",
-            "--no-walk=unsorted",
-            "--no-decorate",
-            "--no-notes",
-            "--no-patch",
-            "--encoding=UTF-8",
-            "-z",
-            "--format=tformat:%H%x00%ct%x00%s",
-            "--stdin",
-        ]),
-        false,
-        Some(input),
-    )?;
+    let bytes = load_commits(input)?;
     let text = String::from_utf8_lossy(&bytes);
     let mut fields = text.split_terminator('\0');
     while let Some(oid) = fields.next() {

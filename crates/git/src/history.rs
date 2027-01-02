@@ -264,6 +264,21 @@ pub(super) fn parse_references<'a>(
     root: &Path,
     rows: impl Iterator<Item = &'a str>,
 ) -> Result<Vec<Reference>, String> {
+    parse_references_with(rows, |input| {
+        communicate(
+            command(root)
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]),
+            false,
+            Some(input),
+        )
+    })
+}
+
+pub(crate) fn parse_references_with<'a>(
+    rows: impl Iterator<Item = &'a str>,
+    peel_tags: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,
+) -> Result<Vec<Reference>, String> {
     let mut refs = Vec::new();
     let mut tags = Vec::new();
     let mut input = Vec::new();
@@ -306,13 +321,7 @@ pub(super) fn parse_references<'a>(
         });
     }
     if !tags.is_empty() {
-        let peeled = communicate(
-            command(root)
-                .env("GIT_NO_LAZY_FETCH", "1")
-                .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]),
-            false,
-            Some(input),
-        )?;
+        let peeled = peel_tags(input)?;
         let text = std::str::from_utf8(&peeled).map_err(|_| "Invalid Git tag metadata")?;
         let mut answers = text.lines();
         for i in tags {
