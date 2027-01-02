@@ -262,10 +262,11 @@ impl Client {
     pub fn highlights(&self, token: u64, path: &Path, line: usize, character: usize) {
         self.post(Op::Highlights(token, path.to_owned(), line, character));
     }
-    /// Merge updated `workspace/configuration` settings into the live session and
-    /// notify the language server via `workspace/didChangeConfiguration`. If the
-    /// `initialize` handshake is still in flight, the notification is deferred and
-    /// flushed right after `initialized` before replaying queued document operations.
+    /// Replace the live `workspace/configuration` settings snapshot over safe defaults
+    /// and notify the language server via `workspace/didChangeConfiguration`. Keys
+    /// removed by the caller revert to `default_settings()`. If the `initialize`
+    /// handshake is still in flight, the notification is deferred and flushed right
+    /// after `initialized` before replaying queued document operations.
     pub fn update_settings(&self, settings: Value) {
         if settings.is_object() && json_size(&settings, 1024 * 1024).is_some() {
             self.post(Op::UpdateSettings(settings));
@@ -1108,6 +1109,7 @@ impl<'a> Session<'a> {
         }
         if let Op::UpdateSettings(overlay) = op {
             if overlay.is_object() {
+                self.settings = default_settings();
                 self.apply_settings_overlay(&overlay);
                 if self.sync.is_some() {
                     self.pending_settings_notify = false;
@@ -2117,6 +2119,42 @@ mod tests {
         assert!(matches!(&events[1], Event::Reply{token:11,result:Err(e)} if e=="no data"));
         assert!(
             matches!(&events[2], Event::Diagnostics{path:p, version:Some(2), items} if p==&path() && items==&json!([]))
+        );
+    }
+
+    #[test]
+    fn update_settings_replaces_removed_keys_back_to_safe_defaults() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut s = Session::new(tx, &|_| {}, Value::Null);
+        s.apply_settings_overlay(&json!({
+            "rust-analyzer": {
+                "procMacro": { "enable": true },
+                "cargo": { "buildScripts": { "enable": true } },
+                "checkOnSave": true
+            },
+            "python": { "analysis": { "typeCheckingMode": "strict" } }
+        }));
+        assert_eq!(s.settings["rust-analyzer"]["procMacro"]["enable"], true);
+
+        // Removing user settings (`{}`) resets all omitted keys—including `procMacro.enable`—back to safe defaults.
+        s.work(Op::UpdateSettings(json!({}))).unwrap();
+        assert_eq!(s.settings["rust-analyzer"]["procMacro"]["enable"], false);
+        assert_eq!(
+            s.settings["rust-analyzer"]["cargo"]["buildScripts"]["enable"],
+            false
+        );
+        assert_eq!(s.settings["rust-analyzer"]["checkOnSave"], false);
+        assert!(s.settings.get("python").is_none());
+
+        // Flush `initialize` and verify the post-init `didChangeConfiguration` carries the reset snapshot.
+        s.receive(json!({"id": INIT, "result": {"capabilities": {"textDocumentSync": 1}}}))
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap()["method"], "initialized");
+        let pushed = rx.try_recv().unwrap();
+        assert_eq!(pushed["method"], "workspace/didChangeConfiguration");
+        assert_eq!(
+            pushed["params"]["settings"]["rust-analyzer"]["procMacro"]["enable"],
+            false
         );
     }
 }
