@@ -204,7 +204,11 @@ fn resolve_language_server_spec(
             LspRegistry::load_user_file(&dir.join("languages.json"), CommandPolicy::LocalAbsolute)
                 .ok()
         })
-        .filter(|reg| !reg.for_language(language).is_empty())
+        .filter(|reg| {
+            reg.servers()
+                .iter()
+                .any(|server| server.languages.iter().any(|id| id == language))
+        })
         .unwrap_or_else(|| builtin_language_server_registry(language));
 
     let env_key = format!("DEVET_LSP_{}", language.to_ascii_uppercase());
@@ -254,11 +258,8 @@ fn server(language: &str) -> Option<Server> {
 
 struct Session {
     id: u64,
-    server_id: String,
-    executable: PathBuf,
-    args: Vec<String>,
-    initialization_options: Option<serde_json::Value>,
-    applied_settings: serde_json::Value,
+    // Injected sessions are independent of the user registry.
+    registry_spec: Option<LspServerSpec>,
     client: Client,
     state: String,
     signature_triggers: Vec<String>,
@@ -293,11 +294,7 @@ fn controlled(root: &Path, id: u64) -> Session {
     );
     Session {
         id,
-        server_id: "controlled".into(),
-        executable,
-        args: Vec::new(),
-        initialization_options: None,
-        applied_settings: json!({}),
+        registry_spec: None,
         client,
         state: "Ready".into(),
         can_pull: true,
@@ -495,7 +492,13 @@ impl App {
         //   `initialization_options` changed (e.g. `lsp.disabledServers` promoting a fallback server).
         // - Shut down sessions whose language now has no enabled server, and start sessions for
         //   open tabs whose server was just re-enabled.
-        let active_langs: Vec<String> = self.services.servers.keys().cloned().collect();
+        let active_langs: Vec<String> = self
+            .services
+            .servers
+            .iter()
+            .filter(|(_, s)| s.registry_spec.is_some())
+            .map(|(lang, _)| lang.clone())
+            .collect();
         let mut teardown_langs = Vec::new();
         let mut restart_needed = false;
         for lang in active_langs {
@@ -503,16 +506,18 @@ impl App {
                 resolve_language_server_spec(&self.root, self.user_settings.as_deref(), &lang);
             match resolved {
                 Some(spec) => {
-                    if let Some(session) = self.services.servers.get_mut(&lang) {
-                        let same_launch = session.server_id == spec.id
-                            && session.executable == spec.command
-                            && session.args == spec.args
-                            && session.initialization_options == spec.initialization_options;
+                    if let Some(session) = self.services.servers.get_mut(&lang)
+                        && let Some(active) = &mut session.registry_spec
+                    {
+                        let same_launch = active.id == spec.id
+                            && active.command == spec.command
+                            && active.args == spec.args
+                            && active.initialization_options == spec.initialization_options;
                         if !same_launch {
                             teardown_langs.push(lang);
                             restart_needed = true;
-                        } else if session.applied_settings != spec.settings {
-                            session.applied_settings = spec.settings.clone();
+                        } else if active.settings != spec.settings {
+                            active.settings = spec.settings.clone();
                             session.client.update_settings(spec.settings);
                         }
                     }
@@ -571,6 +576,13 @@ impl App {
             self.server_status();
         }
 
+        self.sync_semantic_settings();
+    }
+
+    pub(in crate::app) fn sync_semantic_settings(&mut self) {
+        if !self.services.enabled {
+            return;
+        }
         let drafts = Services::drafts(
             self.services.references.as_ref(),
             self.services.hierarchy.as_ref(),
@@ -723,11 +735,7 @@ impl App {
                     language.clone(),
                     Session {
                         id,
-                        server_id: spec.id,
-                        executable: spec.command,
-                        args: spec.args,
-                        initialization_options: spec.initialization_options,
-                        applied_settings: spec.settings,
+                        registry_spec: Some(spec),
                         client,
                         state: "Starting".into(),
                         signature_triggers: Vec::new(),
@@ -2381,20 +2389,45 @@ mod tests {
 
         let doc_id = app.tabs.active.unwrap();
         let first_id = app.services.servers["python"].id;
-        assert_eq!(app.services.servers["python"].server_id, "pyright");
-        assert_eq!(app.services.servers["python"].executable, fake_pyright);
         assert_eq!(
-            app.services.servers["python"].applied_settings["python"]["analysis"]["typeCheckingMode"],
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .id,
+            "pyright"
+        );
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .command,
+            fake_pyright
+        );
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .settings["python"]["analysis"]["typeCheckingMode"],
             json!("strict")
         );
         assert_eq!(app.services.tracked[&doc_id].version, 1);
 
-        // 1. Removing a configured setting from `settings.json` replaces `applied_settings` with `{}`
+        // 1. Removing a configured setting from `settings.json` resets the stored settings with `{}`
         // on the existing session rather than retaining stale values.
         std::fs::write(&user_settings, "{}").unwrap();
-        app.sync_language_settings();
+        app.reload_editor_settings();
         assert_eq!(app.services.servers["python"].id, first_id);
-        assert_eq!(app.services.servers["python"].applied_settings, json!({}));
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .settings,
+            json!({})
+        );
 
         // 2. Disabling primary `pyright` promotes fallback `ruff`, tearing down the old `pyright`
         // session and immediately spawning a new `ruff` session with incremented document version.
@@ -2404,12 +2437,33 @@ mod tests {
             r#"{ "lsp.disabledServers": ["pyright"] }"#,
         )
         .unwrap();
-        app.sync_language_settings();
+        app.reload_editor_settings();
         let second_id = app.services.servers["python"].id;
         assert!(second_id > first_id);
-        assert_eq!(app.services.servers["python"].server_id, "ruff");
-        assert_eq!(app.services.servers["python"].executable, fake_ruff);
-        assert_eq!(app.services.servers["python"].args, vec!["server"]);
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .id,
+            "ruff"
+        );
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .command,
+            fake_ruff
+        );
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .args,
+            vec!["server"]
+        );
         assert_eq!(app.services.tracked[&doc_id].version, 2);
 
         // 3. Updating server CLI arguments for the active `ruff` server also tears down and rebuilds.
@@ -2432,11 +2486,15 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        app.sync_language_settings();
+        app.reload_editor_settings();
         let third_id = app.services.servers["python"].id;
         assert!(third_id > second_id);
         assert_eq!(
-            app.services.servers["python"].args,
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .args,
             vec!["server", "--preview"]
         );
         assert_eq!(app.services.tracked[&doc_id].version, 3);
@@ -2447,13 +2505,20 @@ mod tests {
             r#"{ "lsp.disabledServers": ["pyright", "ruff"] }"#,
         )
         .unwrap();
-        app.sync_language_settings();
+        app.reload_editor_settings();
         assert!(!app.services.servers.contains_key("python"));
         assert!(!app.services.tracked.contains_key(&doc_id));
 
         std::fs::write(ws_root.join(".vscode").join("settings.json"), "{}").unwrap();
-        app.sync_language_settings();
-        assert_eq!(app.services.servers["python"].server_id, "pyright");
+        app.reload_editor_settings();
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .id,
+            "pyright"
+        );
         assert!(app.services.servers["python"].id > third_id);
         assert_eq!(app.services.tracked[&doc_id].version, 4);
         app.services.shutdown();

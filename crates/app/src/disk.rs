@@ -9,6 +9,7 @@ mod moves;
 pub(super) struct Monitor {
     moves: moves::Tracker,
     watcher: Option<workspace::Watcher>,
+    profile: Option<workspace::Watcher>,
     epoch: u64,
     sequence: u64,
     reading: Option<u64>,
@@ -47,6 +48,7 @@ impl App {
         self.disk.reading = None;
         self.disk.again = false;
         self.disk.watcher = None;
+        self.disk.profile = None;
         self.disk.moves = moves::Tracker::default();
         self.sync_disk_paths();
         if cfg!(test) {
@@ -78,6 +80,28 @@ impl App {
     }
 
     fn install_monitor(&mut self) {
+        if let Some(settings) = self.user_settings.clone()
+            && let Some(dir) = settings.parent().map(Path::to_owned)
+        {
+            let bus = self.bus.clone();
+            let languages = dir.join("languages.json");
+            let watch = std::fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    workspace::Watcher::start_directory(&dir, move |batch| {
+                        if batch.rescan
+                            || batch.paths.contains(&settings)
+                            || batch.paths.contains(&languages)
+                        {
+                            bus.post(Message::LanguageSettings);
+                        }
+                    })
+                });
+            match watch {
+                Ok(w) => self.disk.profile = Some(w),
+                Err(e) => self.status(format!("Language settings watcher unavailable · {e}")),
+            }
+        }
         let (epoch, bus) = (self.disk.epoch, self.bus.clone());
         match workspace::Watcher::start(&self.root, move |batch| {
             bus.post(Message::Disk(epoch, batch))

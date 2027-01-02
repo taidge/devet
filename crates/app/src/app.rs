@@ -1647,6 +1647,7 @@ enum Message {
     Checked(u64, Result<Vec<(usize, String)>, String>),
     Quick(quick_diff::ResultSet),
     Disk(u64, workspace::DiskEvents),
+    LanguageSettings,
     Loaded(u64, Vec<disk::Reading>),
     Local(local_history::Update),
     FileDone(Box<explorer::Completed>),
@@ -3998,6 +3999,7 @@ impl App {
                 Message::Preview(id, result) => self.preview_ready(id, result),
                 Message::Checked(id, result) => self.checked_files(id, result),
                 Message::Quick(result) => self.quick_result(result),
+                Message::LanguageSettings => self.sync_language_settings(),
                 Message::Disk(epoch, batch) => self.disk_changed(epoch, batch),
                 Message::Loaded(epoch, readings) => self.disk_loaded(epoch, readings),
                 Message::FileDone(done) => self.file_done(*done),
@@ -4307,6 +4309,10 @@ pub fn run(
     );
     let mounted_ui = app.ui;
     app.store = devet_storage::Store::user();
+    if let Some(user) = devet_storage::Store::user_directory() {
+        app.key_file = Some(user.join("keybindings.json"));
+        app.user_settings = Some(user.join("settings.json"));
+    }
     app.folder(root.clone());
     let reopen_workspace = path.is_dir() && args.len() == 0;
     app.bottom.preserve_saved = !reopen_workspace;
@@ -4338,10 +4344,6 @@ pub fn run(
         if let Err(e) = app.open(path, None) {
             app.status(e);
         }
-    }
-    if let Some(user) = devet_storage::Store::user_directory() {
-        app.key_file = Some(user.join("keybindings.json"));
-        app.user_settings = Some(user.join("settings.json"));
     }
     if app.key_file.as_ref().is_some_and(|p| p.is_file())
         && let Err(e) = app.reload_keys()
