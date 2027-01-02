@@ -377,6 +377,8 @@ impl App {
         let Ok(map) = devet_config::settings::load(&self.root) else {
             return;
         };
+        // LSP settings can change independently of the palette and semantic highlighting.
+        self.sync_language_settings();
         if let Some(unchanged) = self.theme_picker.watching(&map, self.host_theme) {
             if unchanged {
                 return;
@@ -464,7 +466,7 @@ impl App {
                 self.update_test_badge();
             }
             if changed {
-                self.sync_language_settings();
+                self.sync_semantic_settings();
                 self.mark_active();
             }
             self.render(false);

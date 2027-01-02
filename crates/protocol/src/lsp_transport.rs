@@ -787,13 +787,15 @@ mod tests {
             },
         );
 
-        // Wait until `initialize` is on the wire, then enqueue two settings overlays
-        // and a document open while `self.sync` is still `None`.
+        // Wait until `initialize` is on the wire, then enqueue two full settings snapshots
+        // (the first temporarily enabling `procMacro.enable`, the second removing it and
+        // setting `typeHints.enable: false` + `typeCheckingMode: "strict"`) while `self.sync` is `None`.
         init_seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         client.update_settings(json!({
-            "rust-analyzer": { "inlayHints": { "typeHints": { "enable": false } } }
+            "rust-analyzer": { "procMacro": { "enable": true } }
         }));
         client.update_settings(json!({
+            "rust-analyzer": { "inlayHints": { "typeHints": { "enable": false } } },
             "python": { "analysis": { "typeCheckingMode": "strict" } }
         }));
         client.open(

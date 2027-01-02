@@ -229,6 +229,22 @@ impl Watcher {
         root: &Path,
         changed: impl Fn(DiskEvents) + Send + 'static,
     ) -> Result<Self, String> {
+        Self::start_with_mode(root, RecursiveMode::Recursive, changed)
+    }
+
+    /// Coalesce direct children only, for profile settings stored beside large caches.
+    pub fn start_directory(
+        root: &Path,
+        changed: impl Fn(DiskEvents) + Send + 'static,
+    ) -> Result<Self, String> {
+        Self::start_with_mode(root, RecursiveMode::NonRecursive, changed)
+    }
+
+    fn start_with_mode(
+        root: &Path,
+        mode: RecursiveMode,
+        changed: impl Fn(DiskEvents) + Send + 'static,
+    ) -> Result<Self, String> {
         let base = root.to_owned();
         let pending = Arc::new(Mutex::new(DiskEvents::default()));
         let queue = Arc::clone(&pending);
@@ -244,9 +260,7 @@ impl Watcher {
             }
         })
         .map_err(|e| e.to_string())?;
-        watcher
-            .watch(root, RecursiveMode::Recursive)
-            .map_err(|e| e.to_string())?;
+        watcher.watch(root, mode).map_err(|e| e.to_string())?;
         let root = root.to_owned();
         thread::Builder::new()
             .name("devet-fs-events".into())

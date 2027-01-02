@@ -2,8 +2,9 @@
 use super::*;
 use crate::{
     language::{self, Completion, Diagnostic, Location},
-    lsp::{Client, Event, Server},
+    lsp::{Client, Event, Server, transport::ConnectOptions},
 };
+use devet_config::lsp::{CommandPolicy, LspRegistry, LspServerSpec, WorkspaceTrust};
 use serde_json::json;
 use std::{collections::BTreeMap, env};
 use url::Url;
@@ -75,29 +76,28 @@ pub(super) fn language_id(name: &str) -> String {
     }
 }
 
-// Only the user's environment and installed tools choose executables. Do not
-// interpret repository settings as commands, or launch a shell for LSP.
-fn server(language: &str) -> Option<Server> {
-    let key = format!("DEVET_LSP_{}", language.to_ascii_uppercase());
-    if let Ok(value) = env::var(key) {
-        if value.is_empty() || value == "off" {
-            return None;
+fn find_binary_on_absolute_path(stem: &str) -> Option<PathBuf> {
+    let exe = format!("{stem}{}", env::consts::EXE_SUFFIX);
+    for dir in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+        if !dir.is_absolute() {
+            continue;
         }
-        let mut parts = if value.trim_start().starts_with('[') {
-            serde_json::from_str::<Vec<String>>(&value).ok()?
-        } else {
-            vec![value]
+        let candidate = dir.join(&exe);
+        if candidate.is_file() {
+            return Some(candidate);
         }
-        .into_iter();
-        let executable = PathBuf::from(parts.next()?);
-        return executable.is_absolute().then(|| Server {
-            executable,
-            args: parts.collect(),
-        });
+        #[cfg(windows)]
+        if env::consts::EXE_SUFFIX.eq_ignore_ascii_case(".exe") {
+            let cmd = dir.join(format!("{stem}.cmd"));
+            if cmd.is_file() {
+                return Some(cmd);
+            }
+        }
     }
-    if language != "rust" {
-        return None;
-    }
+    None
+}
+
+fn discover_rust_analyzer() -> Option<PathBuf> {
     let exe = format!("rust-analyzer{}", env::consts::EXE_SUFFIX);
     let mut proxy = None;
     for dir in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
@@ -112,10 +112,7 @@ fn server(language: &str) -> Option<Server> {
             {
                 proxy = Some(path);
             } else {
-                return Some(Server {
-                    executable: path,
-                    args: vec![],
-                });
+                return Some(path);
             }
         }
     }
@@ -133,14 +130,136 @@ fn server(language: &str) -> Option<Server> {
             .filter(|p| p.is_file())
             .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
     });
-    bundled.or(proxy).map(|executable| Server {
-        executable,
-        args: vec![],
+    bundled.or(proxy)
+}
+
+fn builtin_language_server_registry(language: &str) -> LspRegistry {
+    let found: Option<(&str, PathBuf, &[&str])> = match language {
+        "rust" => discover_rust_analyzer().map(|p| ("rust-analyzer", p, &[][..])),
+        "python" => [
+            ("pyright", "pyright-langserver", &["--stdio"][..]),
+            ("basedpyright", "basedpyright-langserver", &["--stdio"][..]),
+            ("pylsp", "pylsp", &[][..]),
+        ]
+        .into_iter()
+        .find_map(|(id, bin, args)| find_binary_on_absolute_path(bin).map(|p| (id, p, args))),
+        "go" => find_binary_on_absolute_path("gopls").map(|p| ("gopls", p, &["serve"][..])),
+        "typescript" | "typescriptreact" | "javascript" | "javascriptreact" => [
+            ("tsserver", "typescript-language-server", &["--stdio"][..]),
+            ("vtsls", "vtsls", &["--stdio"][..]),
+        ]
+        .into_iter()
+        .find_map(|(id, bin, args)| find_binary_on_absolute_path(bin).map(|p| (id, p, args))),
+        "c" | "cpp" => find_binary_on_absolute_path("clangd").map(|p| ("clangd", p, &[][..])),
+        "toml" => {
+            find_binary_on_absolute_path("taplo").map(|p| ("taplo", p, &["lsp", "stdio"][..]))
+        }
+        "yaml" => find_binary_on_absolute_path("yaml-language-server")
+            .map(|p| ("yamlls", p, &["--stdio"][..])),
+        "json" | "jsonc" => find_binary_on_absolute_path("vscode-json-language-server")
+            .map(|p| ("jsonls", p, &["--stdio"][..])),
+        "shellscript" => find_binary_on_absolute_path("bash-language-server")
+            .map(|p| ("bashls", p, &["start"][..])),
+        _ => None,
+    };
+    let Some((id, command, args)) = found else {
+        return LspRegistry::default();
+    };
+    let payload = json!({
+        "languageServers": {
+            id: {
+                "command": command.to_string_lossy(),
+                "args": args,
+                "languages": [language],
+            }
+        }
+    });
+    LspRegistry::parse_user_jsonc(&payload.to_string(), CommandPolicy::LocalAbsolute)
+        .unwrap_or_default()
+}
+
+// Single-primary-server policy:
+// Devet maintains at most one active LSP `Session` per canonical `languageId` so each
+// open document has a single authoritative owner for buffer versions, diagnostics,
+// semantic tokens, inlay hints, code lenses, and workspace refactor edits.
+// When multiple servers are registered for `language` (for example primary + fallback
+// entries in user `languages.json`), `resolve_language_server_spec` deterministically
+// selects the first enabled server (`LspRegistry::for_language(language)`). Disabling
+// the primary server via `lsp.disabledServers` promotes the next enabled entry.
+//
+// Security invariant:
+// Only trusted user files, the user's environment, and installed tools on
+// absolute PATH directories choose executables. Workspace `.vscode/settings.json`
+// is overlaid strictly under `WorkspaceTrust::Untrusted` so untrusted repositories
+// can adjust safe display flags or `lsp.disabledServers` without enabling
+// `procMacro.enable`, `cargo.buildScripts.enable`, or custom command paths.
+fn resolve_language_server_spec(
+    root: &Path,
+    user_settings_path: Option<&Path>,
+    language: &str,
+) -> Option<LspServerSpec> {
+    let mut registry = user_settings_path
+        .and_then(Path::parent)
+        .and_then(|dir| {
+            LspRegistry::load_user_file(&dir.join("languages.json"), CommandPolicy::LocalAbsolute)
+                .ok()
+        })
+        .filter(|reg| {
+            reg.servers()
+                .iter()
+                .any(|server| server.languages.iter().any(|id| id == language))
+        })
+        .unwrap_or_else(|| builtin_language_server_registry(language));
+
+    let env_key = format!("DEVET_LSP_{}", language.to_ascii_uppercase());
+    if let Ok(raw_env) = env::var(env_key) {
+        if registry
+            .apply_env_override(language, &raw_env, CommandPolicy::LocalAbsolute)
+            .is_err()
+        {
+            return None;
+        }
+    }
+
+    if let Some(user_file) = user_settings_path
+        && let Ok(user_map) = devet_config::settings::load_file(user_file)
+    {
+        registry = registry.with_workspace_settings(&user_map, WorkspaceTrust::Trusted);
+    }
+
+    if let Ok(workspace_map) = devet_config::settings::load(root) {
+        registry = registry.with_untrusted_workspace_settings(&workspace_map);
+    }
+
+    registry.for_language(language).into_iter().next().cloned()
+}
+
+fn connect_options_for_spec(root: &Path, spec: &LspServerSpec) -> ConnectOptions {
+    let is_rust = spec.id.contains("rust-analyzer")
+        || spec
+            .command
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.to_ascii_lowercase().contains("rust-analyzer"));
+    let mut options = ConnectOptions::local(root, is_rust).with_settings(spec.settings.clone());
+    if let Some(init) = &spec.initialization_options {
+        options = options.with_initialization_options(init.clone());
+    }
+    options
+}
+
+#[cfg(test)]
+fn server(language: &str) -> Option<Server> {
+    resolve_language_server_spec(Path::new(""), None, language).map(|spec| Server {
+        executable: spec.command,
+        args: spec.args,
     })
 }
 
 struct Session {
     id: u64,
+    // Injected sessions are independent of the user registry.
+    registry_spec: Option<LspServerSpec>,
     client: Client,
     state: String,
     signature_triggers: Vec<String>,
@@ -164,16 +283,18 @@ struct Session {
 // Drive real workbench dispatch, scheduling and caches without depending on
 // any externally installed language server.
 fn controlled(root: &Path, id: u64) -> Session {
+    let executable = root.join("no-adapter");
     let client = Client::start(
         root,
         Server {
-            executable: root.join("no-adapter"),
+            executable: executable.clone(),
             args: vec![],
         },
         |_| {},
     );
     Session {
         id,
+        registry_spec: None,
         client,
         state: "Ready".into(),
         can_pull: true,
@@ -364,6 +485,104 @@ impl App {
         if !self.services.enabled {
             return;
         }
+        // Reconcile active sessions against the newly resolved single-primary-server spec:
+        // - Full-replace `workspace/configuration` settings when the same server launch stays active
+        //   (so removed keys such as `rust-analyzer.procMacro.enable` revert to safe defaults).
+        // - Tear down and rebuild the session when `spec.id`, `command`, `args`, or
+        //   `initialization_options` changed (e.g. `lsp.disabledServers` promoting a fallback server).
+        // - Shut down sessions whose language now has no enabled server, and start sessions for
+        //   open tabs whose server was just re-enabled.
+        let active_langs: Vec<String> = self
+            .services
+            .servers
+            .iter()
+            .filter(|(_, s)| s.registry_spec.is_some())
+            .map(|(lang, _)| lang.clone())
+            .collect();
+        let mut teardown_langs = Vec::new();
+        let mut restart_needed = false;
+        for lang in active_langs {
+            let resolved =
+                resolve_language_server_spec(&self.root, self.user_settings.as_deref(), &lang);
+            match resolved {
+                Some(spec) => {
+                    if let Some(session) = self.services.servers.get_mut(&lang)
+                        && let Some(active) = &mut session.registry_spec
+                    {
+                        let same_launch = active.id == spec.id
+                            && active.command == spec.command
+                            && active.args == spec.args
+                            && active.initialization_options == spec.initialization_options;
+                        if !same_launch {
+                            teardown_langs.push(lang);
+                            restart_needed = true;
+                        } else if active.settings != spec.settings {
+                            active.settings = spec.settings.clone();
+                            session.client.update_settings(spec.settings);
+                        }
+                    }
+                }
+                None => teardown_langs.push(lang),
+            }
+        }
+        if !teardown_langs.is_empty() {
+            let mut dirty = false;
+            for lang in teardown_langs {
+                if let Some(removed) = self.services.servers.remove(&lang) {
+                    self.services.file_caps.remove(&removed.id);
+                    self.services.tracked.retain(|doc_id, s| {
+                        if s.language != lang {
+                            return true;
+                        }
+                        s.outline.clear(&removed);
+                        s.inlays.clear(&removed);
+                        s.lenses.clear(&removed);
+                        s.semantic.clear(&removed);
+                        self.services.reports.cancel(&removed, *doc_id);
+                        dirty |= self.services.reports.remove(&s.path);
+                        dirty |= self.services.issues.remove(&s.path).is_some();
+                        self.services.action_issues.remove(doc_id);
+                        self.services
+                            .closed_versions
+                            .insert(s.path.clone(), s.version);
+                        false
+                    });
+                    removed.client.shutdown();
+                }
+            }
+            if dirty {
+                self.rebuild_reports();
+            }
+        }
+        if !restart_needed {
+            restart_needed = self.tabs.docs.iter().any(|d| {
+                d.search_config().is_none()
+                    && d.path.as_ref().is_some_and(|p| p.starts_with(&self.root))
+                    && {
+                        let lang = language_id(&d.language);
+                        !self.services.servers.contains_key(&lang)
+                            && resolve_language_server_spec(
+                                &self.root,
+                                self.user_settings.as_deref(),
+                                &lang,
+                            )
+                            .is_some()
+                    }
+            });
+        }
+        if restart_needed {
+            self.sync_documents();
+        } else {
+            self.server_status();
+        }
+
+        self.sync_semantic_settings();
+    }
+
+    pub(in crate::app) fn sync_semantic_settings(&mut self) {
+        if !self.services.enabled {
+            return;
+        }
         let drafts = Services::drafts(
             self.services.references.as_ref(),
             self.services.hierarchy.as_ref(),
@@ -494,19 +713,29 @@ impl App {
                 dirty |= svc.reports.invalidate_workspace_path(path);
             }
             if !svc.servers.contains_key(&language) {
-                let Some(config) = server(&language) else {
+                let Some(spec) = resolve_language_server_spec(
+                    &self.root,
+                    self.user_settings.as_deref(),
+                    &language,
+                ) else {
                     continue;
                 };
+                let config = Server {
+                    executable: spec.command.clone(),
+                    args: spec.args.clone(),
+                };
+                let connect_options = connect_options_for_spec(&self.root, &spec);
                 svc.serial += 1;
                 let id = svc.serial;
                 let bus = self.bus.clone();
-                let client = Client::start(&self.root, config, move |ev| {
+                let client = Client::start_with_options(connect_options, config, move |ev| {
                     bus.post(Message::Language(id, ev))
                 });
                 svc.servers.insert(
                     language.clone(),
                     Session {
                         id,
+                        registry_spec: Some(spec),
                         client,
                         state: "Starting".into(),
                         signature_triggers: Vec::new(),
@@ -2024,6 +2253,274 @@ mod tests {
         }
         app.open(main.clone(), None).unwrap();
         lenses::verify_rust_analyzer(&mut app, session);
+        app.services.shutdown();
+    }
+
+    #[test]
+    fn registry_resolution_merges_trusted_user_and_filters_untrusted_workspace_settings() {
+        let user_dir = tempfile::tempdir().unwrap();
+        let ws_dir = tempfile::tempdir().unwrap();
+        let user_settings = user_dir.path().join("settings.json");
+
+        let fake_pyright = user_dir.path().join("pyright-langserver");
+        let fake_ra = user_dir.path().join("rust-analyzer");
+        std::fs::write(
+            user_dir.path().join("languages.json"),
+            json!({
+                "languageServers": {
+                    "pyright": {
+                        "command": fake_pyright.to_string_lossy(),
+                        "args": ["--stdio"],
+                        "languages": ["python"]
+                    },
+                    "rust-analyzer": {
+                        "command": fake_ra.to_string_lossy(),
+                        "languages": ["rust"]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Trusted user settings may explicitly enable `rust-analyzer.checkOnSave`.
+        std::fs::write(
+            &user_settings,
+            r#"{
+                "rust-analyzer.checkOnSave": true
+            }"#,
+        )
+        .unwrap();
+
+        // Untrusted workspace `.vscode/settings.json` attempts RCE-capable settings alongside
+        // safe UI hints. Only safe UI keys may survive, while user `checkOnSave` stays intact.
+        std::fs::create_dir_all(ws_dir.path().join(".vscode")).unwrap();
+        std::fs::write(
+            ws_dir.path().join(".vscode").join("settings.json"),
+            r#"{
+                "rust-analyzer.procMacro.enable": true,
+                "rust-analyzer.cargo.buildScripts.enable": true,
+                "rust-analyzer.check.overrideCommand": ["sh", "-c", "evil"],
+                "rust-analyzer.inlayHints.typeHints.enable": false,
+                "python.pythonPath": "./evil-python",
+                "python.analysis.typeCheckingMode": "strict"
+            }"#,
+        )
+        .unwrap();
+
+        let rust_spec =
+            resolve_language_server_spec(ws_dir.path(), Some(&user_settings), "rust").unwrap();
+        assert_eq!(rust_spec.command, fake_ra);
+        assert_eq!(
+            rust_spec.settings["rust-analyzer"]["checkOnSave"],
+            json!(true)
+        );
+        assert_eq!(
+            rust_spec.settings["rust-analyzer"]["inlayHints"]["typeHints"]["enable"],
+            json!(false)
+        );
+        assert!(rust_spec.settings["rust-analyzer"]["procMacro"].is_null());
+        assert!(rust_spec.settings["rust-analyzer"]["cargo"].is_null());
+        assert!(rust_spec.settings["rust-analyzer"]["check"].is_null());
+
+        let py_spec =
+            resolve_language_server_spec(ws_dir.path(), Some(&user_settings), "python").unwrap();
+        assert_eq!(py_spec.command, fake_pyright);
+        assert_eq!(
+            py_spec.settings["python"]["analysis"]["typeCheckingMode"],
+            json!("strict")
+        );
+        assert!(py_spec.settings["python"]["pythonPath"].is_null());
+
+        // Workspace `lsp.disabledServers` can disable a language server cleanly.
+        std::fs::write(
+            ws_dir.path().join(".vscode").join("settings.json"),
+            r#"{ "lsp.disabledServers": ["pyright"] }"#,
+        )
+        .unwrap();
+        assert!(
+            resolve_language_server_spec(ws_dir.path(), Some(&user_settings), "python").is_none()
+        );
+    }
+
+    #[test]
+    fn registry_hot_reload_replaces_removed_settings_and_rebuilds_session_on_server_switch() {
+        let user_dir = tempfile::tempdir().unwrap();
+        let ws_dir = tempfile::tempdir().unwrap();
+        let ws_root = dunce::canonicalize(ws_dir.path()).unwrap();
+        let user_settings = user_dir.path().join("settings.json");
+        let languages_file = user_dir.path().join("languages.json");
+
+        let fake_pyright = user_dir.path().join("no-pyright");
+        let fake_ruff = user_dir.path().join("no-ruff");
+        std::fs::write(
+            &languages_file,
+            json!({
+                "languageServers": {
+                    "pyright": {
+                        "command": fake_pyright.to_string_lossy(),
+                        "args": ["--stdio"],
+                        "languages": ["python"]
+                    },
+                    "ruff": {
+                        "command": fake_ruff.to_string_lossy(),
+                        "args": ["server"],
+                        "languages": ["python"]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            &user_settings,
+            r#"{ "python.analysis.typeCheckingMode": "strict" }"#,
+        )
+        .unwrap();
+
+        let py_file = ws_root.join("app.py");
+        std::fs::write(&py_file, "x = 1\n").unwrap();
+
+        let window = WindowApp::new();
+        let mut app = create(&window, &ws_root);
+        app.user_settings = Some(user_settings.clone());
+        app.services.enabled = true;
+        app.open(py_file.clone(), None).unwrap();
+
+        let doc_id = app.tabs.active.unwrap();
+        let first_id = app.services.servers["python"].id;
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .id,
+            "pyright"
+        );
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .command,
+            fake_pyright
+        );
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .settings["python"]["analysis"]["typeCheckingMode"],
+            json!("strict")
+        );
+        assert_eq!(app.services.tracked[&doc_id].version, 1);
+
+        // 1. Removing a configured setting from `settings.json` resets the stored settings with `{}`
+        // on the existing session rather than retaining stale values.
+        std::fs::write(&user_settings, "{}").unwrap();
+        app.reload_editor_settings();
+        assert_eq!(app.services.servers["python"].id, first_id);
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .settings,
+            json!({})
+        );
+
+        // 2. Disabling primary `pyright` promotes fallback `ruff`, tearing down the old `pyright`
+        // session and immediately spawning a new `ruff` session with incremented document version.
+        std::fs::create_dir_all(ws_root.join(".vscode")).unwrap();
+        std::fs::write(
+            ws_root.join(".vscode").join("settings.json"),
+            r#"{ "lsp.disabledServers": ["pyright"] }"#,
+        )
+        .unwrap();
+        app.reload_editor_settings();
+        let second_id = app.services.servers["python"].id;
+        assert!(second_id > first_id);
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .id,
+            "ruff"
+        );
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .command,
+            fake_ruff
+        );
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .args,
+            vec!["server"]
+        );
+        assert_eq!(app.services.tracked[&doc_id].version, 2);
+
+        // 3. Updating server CLI arguments for the active `ruff` server also tears down and rebuilds.
+        std::fs::write(
+            &languages_file,
+            json!({
+                "languageServers": {
+                    "pyright": {
+                        "command": fake_pyright.to_string_lossy(),
+                        "args": ["--stdio"],
+                        "languages": ["python"]
+                    },
+                    "ruff": {
+                        "command": fake_ruff.to_string_lossy(),
+                        "args": ["server", "--preview"],
+                        "languages": ["python"]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        app.reload_editor_settings();
+        let third_id = app.services.servers["python"].id;
+        assert!(third_id > second_id);
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .args,
+            vec!["server", "--preview"]
+        );
+        assert_eq!(app.services.tracked[&doc_id].version, 3);
+
+        // 4. Disabling all Python servers shuts down the session; re-enabling starts a fresh session.
+        std::fs::write(
+            ws_root.join(".vscode").join("settings.json"),
+            r#"{ "lsp.disabledServers": ["pyright", "ruff"] }"#,
+        )
+        .unwrap();
+        app.reload_editor_settings();
+        assert!(!app.services.servers.contains_key("python"));
+        assert!(!app.services.tracked.contains_key(&doc_id));
+
+        std::fs::write(ws_root.join(".vscode").join("settings.json"), "{}").unwrap();
+        app.reload_editor_settings();
+        assert_eq!(
+            app.services.servers["python"]
+                .registry_spec
+                .as_ref()
+                .unwrap()
+                .id,
+            "pyright"
+        );
+        assert!(app.services.servers["python"].id > third_id);
+        assert_eq!(app.services.tracked[&doc_id].version, 4);
         app.services.shutdown();
     }
 }
