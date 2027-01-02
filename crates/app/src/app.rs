@@ -2142,6 +2142,7 @@ impl App {
         );
     }
     fn folder(&mut self, root: PathBuf) {
+        let root = dunce::canonicalize(&root).unwrap_or(root);
         self.dismiss_extensions();
         self.dismiss_editor_theme();
         let changed = self.root != root;
@@ -4175,6 +4176,8 @@ fn create_with_themes(
     theme_library: theme_library::Library,
     host_theme: host_theme::Host,
 ) -> App {
+    let root_buf = dunce::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    let root = root_buf.as_path();
     let scope = window.app().scope().clone();
     let ui = Ui::new(&scope);
     let (tx, rx) = mpsc::channel();
@@ -4186,7 +4189,7 @@ fn create_with_themes(
         editor_options::Settings::load(root, host_theme, &theme_library);
     set(ui.file_icons, icons);
     set(ui.product_icons, products);
-    set(ui.tree_root, root.to_owned());
+    set(ui.tree_root, root_buf.clone());
     let workbench_theme = workbench_theme::Sheet::new(window, &editor_options.theme);
     App {
         auxiliary: false,
@@ -4233,7 +4236,7 @@ fn create_with_themes(
         bottom: panel::Panel::default(),
         bus,
         rx,
-        root: root.to_owned(),
+        root: root_buf,
         tabs: Tabs::default(),
         expanded: HashSet::new(),
         listing: HashMap::new(),

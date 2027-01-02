@@ -276,3 +276,35 @@ fn overview_shortcuts_keep_editing_keys_available_for_search() {
     assert_eq!(key(K::Enter, Mods::ALT), Some("gitOverviewManage"));
     assert_eq!(key(K::ArrowDown, Mods::SHIFT), Some("gitOverviewRangeDown"));
 }
+
+#[test]
+fn uncanonicalized_workspace_root_matches_discovered_repository_prefixes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    fs::create_dir_all(work.join("probe")).unwrap();
+    let a = init(&work.join("a/app"), "one");
+    let b = init(&work.join("b/app"), "two");
+    fs::write(a.join("same.txt"), "first\n").unwrap();
+    fs::write(b.join("same.txt"), "second\n").unwrap();
+
+    let non_canonical = work.join("probe").join("..");
+    let canonical = dunce::canonicalize(&work).unwrap();
+    let win = WindowApp::new();
+    let mut app = create(&win, &non_canonical);
+    assert_eq!(app.root, canonical);
+    assert_eq!(app.ui.tree_root.get_untracked(), canonical);
+    app.folder(non_canonical);
+    assert_eq!(app.root, canonical);
+
+    win.mount(ui::workbench(app.ui, app.bus.clone())).unwrap();
+    app.cmd("scm").unwrap();
+    settle(&mut app);
+    app.cmd("gitOverview").unwrap();
+    settle(&mut app);
+    let details: Vec<_> = rows(&app)
+        .into_iter()
+        .filter(|r| matches!(r.entry, Kind::File(_)))
+        .map(|r| r.detail)
+        .collect();
+    assert_eq!(details, ["a/app", "b/app"]);
+}
