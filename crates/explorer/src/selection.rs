@@ -1,8 +1,9 @@
 //! Selection of visible rows in the workspace file tree.
+use crate::{PathFlavor, relocated_virtual};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     focused: Option<PathBuf>,
     anchor: Option<PathBuf>,
@@ -10,6 +11,41 @@ pub struct Selection {
 }
 
 pub type Row = (PathBuf, usize);
+
+/// Host-independent tree selection over virtual string paths (such as SFTP or SSH trees).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VirtualSelection {
+    focused: Option<String>,
+    anchor: Option<String>,
+    selected: Vec<String>,
+}
+
+pub type VirtualRow = (String, usize);
+
+fn select_all_indices<T: Eq + std::hash::Hash>(
+    rows: &[(T, usize)],
+    focused: Option<&T>,
+    selected: &[T],
+) -> std::ops::Range<usize> {
+    let start = focused
+        .filter(|p| !selected.contains(p))
+        .or_else(|| selected.first())
+        .and_then(|path| rows.iter().position(|(p, _)| p == path));
+    let parent = start.and_then(|i| rows[..i].iter().rposition(|(_, depth)| *depth < rows[i].1));
+    let Some(parent) = parent else {
+        return 0..rows.len();
+    };
+    let first = parent + 1;
+    let end = rows[first..]
+        .iter()
+        .position(|(_, depth)| *depth <= rows[parent].1)
+        .map_or(rows.len(), |i| first + i);
+    let all = selected.len() == end - first && {
+        let set: HashSet<_> = selected.iter().collect();
+        rows[first..end].iter().all(|(path, _)| set.contains(path))
+    };
+    (if all { parent } else { first })..end
+}
 
 impl Selection {
     pub fn focused(&self) -> Option<&Path> {
@@ -70,31 +106,8 @@ impl Selection {
     /// this includes the parent, then widens the scope on the next invocation.
     /// Depth zero is already a resource: there is no synthetic workspace row.
     pub fn select_all(&mut self, rows: &[Row]) {
-        let start = self
-            .focused
-            .as_ref()
-            .filter(|p| !self.selected.contains(p))
-            .or_else(|| self.selected.first())
-            .and_then(|path| rows.iter().position(|(p, _)| p == path));
-        let parent =
-            start.and_then(|i| rows[..i].iter().rposition(|(_, depth)| *depth < rows[i].1));
-        let Some(parent) = parent else {
-            self.selected = paths(rows);
-            return;
-        };
-        let first = parent + 1;
-        let end = rows[first..]
-            .iter()
-            .position(|(_, depth)| *depth <= rows[parent].1)
-            .map_or(rows.len(), |i| first + i);
-        let all = self.selected.len() == end - first && {
-            let selected: HashSet<_> = self.selected.iter().collect();
-            rows[first..end]
-                .iter()
-                .all(|(path, _)| selected.contains(path))
-        };
-        let from = if all { parent } else { first };
-        self.selected = paths(&rows[from..end]);
+        let span = select_all_indices(rows, self.focused.as_ref(), &self.selected);
+        self.selected = paths(&rows[span]);
     }
 
     /// Keyboard navigation moves the anchor without changing selected rows.
@@ -162,7 +175,126 @@ impl Selection {
     }
 }
 
+impl VirtualSelection {
+    pub fn focused(&self) -> Option<&str> {
+        self.focused.as_deref()
+    }
+
+    pub fn selected(&self) -> &[String] {
+        &self.selected
+    }
+
+    pub fn context(&self) -> Vec<String> {
+        if self.selected.len() <= 1
+            && let Some(path) = &self.focused
+        {
+            return vec![path.clone()];
+        }
+        self.selected.clone()
+    }
+
+    pub fn click(&mut self, rows: &[VirtualRow], path: &str, toggle: bool, range: bool) {
+        let index = |target: &str| rows.iter().position(|(p, _)| p == target);
+        let Some(clicked) = index(path) else {
+            return;
+        };
+        if range && let Some(anchor) = self.anchor.as_deref().and_then(index) {
+            self.selected = virtual_paths(&rows[anchor.min(clicked)..=anchor.max(clicked)]);
+            self.focused = Some(path.to_owned());
+            return;
+        }
+        self.focus(path);
+        if toggle {
+            if let Some(i) = self.selected.iter().position(|p| p == path) {
+                self.selected.remove(i);
+            } else {
+                self.selected.push(path.to_owned());
+            }
+        } else {
+            self.selected = vec![path.to_owned()];
+        }
+    }
+
+    pub fn menu(&mut self, path: Option<&str>) {
+        let Some(path) = path else {
+            self.clear();
+            return;
+        };
+        self.focus(path);
+        if !self.selected.iter().any(|p| p == path) {
+            self.selected = vec![path.to_owned()];
+        }
+    }
+
+    pub fn select_all(&mut self, rows: &[VirtualRow]) {
+        let span = select_all_indices(rows, self.focused.as_ref(), &self.selected);
+        self.selected = virtual_paths(&rows[span]);
+    }
+
+    pub fn focus(&mut self, path: &str) {
+        self.focused = Some(path.to_owned());
+        self.anchor = Some(path.to_owned());
+    }
+
+    pub fn move_item(&mut self, old: &str, new: &str, flavor: PathFlavor) {
+        if old == new || old.is_empty() || new.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for path in self
+            .focused
+            .iter_mut()
+            .chain(self.anchor.iter_mut())
+            .chain(self.selected.iter_mut())
+        {
+            let relocated = relocated_virtual(path, old, new, flavor);
+            if relocated != *path {
+                *path = relocated;
+                changed = true;
+            }
+        }
+        if changed {
+            let mut seen = HashSet::new();
+            self.selected.retain(|path| seen.insert(path.clone()));
+        }
+    }
+
+    pub fn reconcile(&mut self, rows: &[VirtualRow]) {
+        if rows.is_empty() {
+            self.clear();
+            return;
+        }
+        if self.focused.is_none() && self.anchor.is_none() && self.selected.is_empty() {
+            return;
+        }
+        let index = (self.selected.len() > 2).then(|| {
+            rows.iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<HashSet<_>>()
+        });
+        let hidden = |path: &str| match &index {
+            Some(visible) => !visible.contains(path),
+            None => !rows.iter().any(|(p, _)| p == path),
+        };
+        self.selected.retain(|path| !hidden(path));
+        if self.focused().is_some_and(hidden) {
+            self.focused = None;
+        }
+        if self.anchor.as_deref().is_some_and(hidden) {
+            self.anchor = None;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 fn paths(rows: &[Row]) -> Vec<PathBuf> {
+    rows.iter().map(|(path, _)| path.clone()).collect()
+}
+
+fn virtual_paths(rows: &[VirtualRow]) -> Vec<String> {
     rows.iter().map(|(path, _)| path.clone()).collect()
 }
 
@@ -301,6 +433,39 @@ mod tests {
         assert_eq!(
             selection.selected(),
             [PathBuf::from("Sources"), PathBuf::from("Sources/tools")]
+        );
+    }
+
+    #[test]
+    fn virtual_selection_clones_and_relocates_posix_paths_without_host_separators() {
+        let rows: Vec<VirtualRow> = [
+            ("/srv/src", 0),
+            ("/srv/src/a\\b.rs", 1),
+            ("/srv/src/aux.conf", 1),
+            ("/srv/srcfile", 0),
+        ]
+        .into_iter()
+        .map(|(p, d)| (p.to_owned(), d))
+        .collect();
+        let mut selection = VirtualSelection::default();
+        selection.click(&rows, "/srv/src", false, false);
+        selection.click(&rows, "/srv/srcfile", false, true);
+        let cloned = selection.clone();
+        assert_eq!(cloned, selection);
+        selection.move_item("/srv/src", "/srv/app", PathFlavor::Posix);
+        assert_eq!(
+            selection.selected(),
+            [
+                "/srv/app",
+                "/srv/app/a\\b.rs",
+                "/srv/app/aux.conf",
+                "/srv/srcfile",
+            ]
+        );
+        selection.move_item("/srv/app/aux.conf", "/srv/app", PathFlavor::Posix);
+        assert_eq!(
+            selection.selected(),
+            ["/srv/app", "/srv/app/a\\b.rs", "/srv/srcfile"]
         );
     }
 
