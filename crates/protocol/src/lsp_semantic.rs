@@ -208,7 +208,7 @@ impl Session<'_> {
                 ..
             } = self.documents.remove(&key).unwrap();
             let (method, path) = key;
-            let uri = match file_uri(&path) {
+            let uri = match self.encode_uri(&path) {
                 Ok(uri) => uri,
                 Err(e) => {
                     (self.notify)(if method == METHOD {

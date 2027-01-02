@@ -1,6 +1,6 @@
 //! Pull diagnostics are snapshots. Never associate a result ID with a
 //! truncated set of items, as the next response may only say "unchanged".
-use super::{json_size, navigation};
+use super::{UriFlavor, json_size, navigation};
 use serde_json::Value;
 use std::{collections::HashSet, path::PathBuf};
 
@@ -44,10 +44,10 @@ pub(super) fn id(value: &Value) -> Result<Option<&str>, String> {
     }
 }
 
-pub(super) fn validate_request(params: &Value) -> Result<(), String> {
+pub(super) fn validate_request_for(params: &Value, flavor: UriFlavor) -> Result<(), String> {
     params["textDocument"]["uri"]
         .as_str()
-        .and_then(navigation::local_path)
+        .and_then(|uri| flavor.decode_uri(uri))
         .ok_or("Diagnostics require a local document URI")?;
     id(&params["previousResultId"])?;
     id(&params["identifier"])?;
@@ -130,6 +130,11 @@ fn body(value: &Value, remaining: &mut usize) -> Result<Report, String> {
 /// Related reports refer to other local documents, not recursive trees.
 /// The caller checks the workspace, originating server and document versions.
 pub fn decode(value: &Value) -> Result<Report, String> {
+    decode_for(value, UriFlavor::Host)
+}
+
+/// Decode a pull-diagnostic report using the session's `UriFlavor` for `relatedDocuments`.
+pub fn decode_for(value: &Value, flavor: UriFlavor) -> Result<Report, String> {
     bounded(value)?;
     let mut remaining = MAX_ITEMS;
     let mut root = body(value, &mut remaining)?;
@@ -142,7 +147,7 @@ pub fn decode(value: &Value) -> Result<Report, String> {
         .ok_or("Invalid or oversized related document map")?;
     let mut seen = HashSet::new();
     for (uri, report) in related {
-        let Some(path) = navigation::local_path(uri) else {
+        let Some(path) = flavor.decode_uri(uri) else {
             continue;
         };
         if !report["relatedDocuments"].is_null() || !seen.insert(path.clone()) {

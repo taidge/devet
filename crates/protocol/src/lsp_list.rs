@@ -1,7 +1,7 @@
 //! Code lenses and document links are lists of provider-owned items that
 //! can be resolved individually. Apply the same limits before posting a list
 //! to the UI and when decoding a response directly.
-use super::{json_size, navigation};
+use super::{UriFlavor, json_size, navigation};
 use serde_json::Value;
 use std::borrow::Borrow;
 
@@ -28,11 +28,21 @@ pub(super) fn bounded_reply(value: Value) -> Result<Value, String> {
 }
 
 impl Schema {
+    #[cfg(test)]
     pub(super) fn validate_request(self, method: &str, params: &Value) -> Result<(), String> {
+        self.validate_request_for(method, params, UriFlavor::Host)
+    }
+
+    pub(super) fn validate_request_for(
+        self,
+        method: &str,
+        params: &Value,
+        flavor: UriFlavor,
+    ) -> Result<(), String> {
         if method == self.method {
             params["textDocument"]["uri"]
                 .as_str()
-                .and_then(navigation::local_path)
+                .and_then(|uri| flavor.decode_uri(uri))
                 .ok_or("Expected a local document URI")?;
         } else {
             bounded(params)?;

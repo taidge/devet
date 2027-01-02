@@ -1,8 +1,10 @@
 //! Workspace pull reports share the document diagnostics decoder.
+#[cfg(test)]
+use super::file_uri;
 use super::{
-    Event, Op, Session,
+    Event, Op, Session, UriFlavor,
     diagnostics::{self, Report},
-    file_uri, json_size, navigation,
+    json_size,
 };
 use serde_json::{Value, json};
 use std::{
@@ -30,28 +32,27 @@ pub struct Entry {
     pub report: Report,
 }
 
-fn key(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
+fn key(path: &Path, flavor: UriFlavor) -> PathBuf {
+    if cfg!(windows) && flavor == UriFlavor::Host {
         // The URI decoder already requires Unicode and a local drive.
         PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_owned()
     }
-    #[cfg(not(windows))]
-    path.to_owned()
 }
 
-fn path(item: &Value) -> Result<PathBuf, String> {
+fn path(item: &Value, flavor: UriFlavor) -> Result<PathBuf, String> {
     item["uri"]
         .as_str()
-        .and_then(navigation::local_path)
+        .and_then(|uri| flavor.decode_uri(uri))
         .ok_or_else(|| "Workspace diagnostics require local document URIs".into())
 }
 
-fn params(previous: Vec<(PathBuf, String)>) -> Result<Value, String> {
+fn params(previous: Vec<(PathBuf, String)>, flavor: UriFlavor) -> Result<Value, String> {
     let mut remaining = MAX_BYTES;
     let mut entries = Vec::new();
     for (file, value) in previous {
-        let uri = file_uri(&file)?;
+        let uri = flavor.encode_path(&file)?;
         remaining = remaining
             .checked_sub(uri.len() + value.len())
             .ok_or(LIMIT)?;
@@ -62,7 +63,12 @@ fn params(previous: Vec<(PathBuf, String)>) -> Result<Value, String> {
     Ok(params)
 }
 
+#[cfg(test)]
 pub(super) fn validate_request(params: &Value) -> Result<(), String> {
+    validate_request_for(params, UriFlavor::Host)
+}
+
+pub(super) fn validate_request_for(params: &Value, flavor: UriFlavor) -> Result<(), String> {
     let entries = params["previousResultIds"]
         .as_array()
         .filter(|v| v.len() <= MAX_FILES)
@@ -72,7 +78,7 @@ pub(super) fn validate_request(params: &Value) -> Result<(), String> {
     let mut seen = HashSet::new();
     for item in entries {
         diagnostics::id(&item["value"])?.ok_or("Missing previous diagnostic result ID")?;
-        if !seen.insert(key(&path(item)?)) {
+        if !seen.insert(key(&path(item, flavor)?, flavor)) {
             return Err("Duplicate previous workspace diagnostic result".into());
         }
     }
@@ -96,6 +102,7 @@ impl Budget {
     fn visit(
         &mut self,
         value: &Value,
+        flavor: UriFlavor,
         mut emit: impl FnMut(PathBuf, Option<i64>, Option<&str>, Option<&Value>),
     ) -> Result<(), String> {
         let entries = value["items"]
@@ -106,8 +113,8 @@ impl Budget {
         }
         self.bytes += json_size(value, MAX_BYTES - self.bytes).ok_or(LIMIT)?;
         for item in entries {
-            let file = path(item)?;
-            if !self.paths.insert(key(&file)) {
+            let file = path(item, flavor)?;
+            if !self.paths.insert(key(&file, flavor)) {
                 return Err("Duplicate document in workspace diagnostics".into());
             }
             let version = if item["version"].is_null() {
@@ -136,8 +143,13 @@ impl Budget {
 /// Decode all or nothing. The application checks the workspace root, live
 /// versions and the cache corresponding to each "unchanged" result.
 pub fn decode(value: &Value) -> Result<Vec<Entry>, String> {
+    decode_for(value, UriFlavor::Host)
+}
+
+/// Decode workspace diagnostic entries using `flavor` for document URIs.
+pub fn decode_for(value: &Value, flavor: UriFlavor) -> Result<Vec<Entry>, String> {
     let mut entries = Vec::new();
-    Budget::default().visit(value, |path, version, id, items| {
+    Budget::default().visit(value, flavor, |path, version, id, items| {
         entries.push(Entry {
             path,
             version,
@@ -155,14 +167,18 @@ pub fn decode(value: &Value) -> Result<Vec<Entry>, String> {
 #[derive(Default)]
 pub(super) struct Batch {
     budget: Budget,
+    flavor: UriFlavor,
     items: Vec<Value>,
     chunks: usize,
 }
 
 impl Batch {
-    pub(super) fn start(packet: &mut Value, id: u64) -> Box<Self> {
+    pub(super) fn start(packet: &mut Value, id: u64, flavor: UriFlavor) -> Box<Self> {
         packet["params"]["partialResultToken"] = Value::String(format!("{PREFIX}{id}"));
-        Box::default()
+        Box::new(Self {
+            flavor,
+            ..Self::default()
+        })
     }
 
     fn append(&mut self, mut value: Value) -> Result<(), String> {
@@ -172,7 +188,7 @@ impl Batch {
         if self.chunks > MAX_FILES + 1 {
             return Err(LIMIT.into());
         }
-        self.budget.visit(&value, |_, _, _, _| {})?;
+        self.budget.visit(&value, self.flavor, |_, _, _, _| {})?;
         if let Value::Array(mut items) = value["items"].take() {
             self.items.append(&mut items);
         }
@@ -250,7 +266,7 @@ impl Session<'_> {
         if self.sync.is_some()
             && let Some(job) = self.workspace.take_if(|job| job.due <= now)
         {
-            match params(job.previous) {
+            match params(job.previous, self.uri_flavor) {
                 Ok(params) => self.work(Op::Request(job.token, METHOD.to_owned(), params))?,
                 Err(error) => (self.notify)(Event::Reply {
                     token: job.token,
