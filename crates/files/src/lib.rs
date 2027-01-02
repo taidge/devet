@@ -10,6 +10,7 @@ use tempfile::NamedTempFile;
 
 pub mod encoding;
 pub mod ops;
+pub mod vfs;
 use devet_pattern as pattern;
 mod scoped;
 pub mod search_editor;
@@ -23,6 +24,10 @@ pub use pattern::{MAX_BYTES, Options, Pattern};
 pub use scoped::{
     DocumentSource, FileReplacement, LocalSource, ReplacementMatch, ScopeFilter, SourceText,
     preview_scoped, preview_scoped_in, search_scoped, search_scoped_in,
+};
+pub use vfs::{
+    LocalWorkspaceFs, TrashPolicy, VFS_NODE_LIMIT, VFS_UNDO_DATA_LIMIT, VfsJournal, VfsOperation,
+    VfsStamp, VfsStep, WorkspaceFs, normalize_vfs_rel_path,
 };
 pub use watcher::{DiskEvents, FileIdentity, Watcher};
 
