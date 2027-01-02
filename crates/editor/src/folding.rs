@@ -136,6 +136,7 @@ impl Folds {
         };
         if plain(old)
             && plain(insert)
+            && doc.language != "Dockerfile"
             && !prefix.trim().is_empty()
             && self.same_structure(doc, first, range, insert)
         {
@@ -427,11 +428,44 @@ pub(crate) fn matching_bracket(doc: &Document, at: usize) -> Option<usize> {
     previous.or(enclosing).or(next)
 }
 
+fn is_section_header(body: &str, language: &str) -> bool {
+    match language {
+        "TOML" | "INI" if body.starts_with('[') => {
+            let marker = if language == "TOML" && body.starts_with("[[") {
+                "]]"
+            } else {
+                "]"
+            };
+            let forbidden: &[char] = if language == "TOML" {
+                &['"', '\'', '#', '[']
+            } else {
+                &['#', ';', '[']
+            };
+            body[marker.len()..].find(marker).is_some_and(|end| {
+                let inner = &body[marker.len()..marker.len() + end];
+                let tail = body[2 * marker.len() + end..].trim_start();
+                !inner.trim().is_empty()
+                    && !inner.contains(forbidden)
+                    && (tail.is_empty()
+                        || tail.starts_with('#')
+                        || (language == "INI" && tail.starts_with(';')))
+            })
+        }
+        "Dockerfile" => body
+            .split_ascii_whitespace()
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("from")),
+        _ => false,
+    }
+}
+
 fn discover(doc: &Document, starts: &mut Vec<usize>) -> Vec<Region> {
     let mut scan = Scan::default();
     let mut pairs = Pairs::default();
     let mut comment_start = None;
     let mut fence_start = None;
+    let mut section_start: Option<usize> = None;
+    let mut last_non_empty: Option<usize> = None;
     for (line, syntax) in doc.structural_lines().enumerate() {
         starts.push(syntax.offset);
         let source = syntax.source;
@@ -442,6 +476,7 @@ fn discover(doc: &Document, starts: &mut Vec<usize>) -> Vec<Region> {
             // A fenced snippet has its own lexical and delimiter scope.
             pairs = Pairs::default();
             comment_start = None;
+            section_start = None;
             scan.markers.clear();
             if syntax.enters_fence() {
                 fence_start = Some(line);
@@ -459,6 +494,16 @@ fn discover(doc: &Document, starts: &mut Vec<usize>) -> Vec<Region> {
         if body.is_empty() {
             continue;
         }
+        if !fence
+            && !syntax.in_comment()
+            && !syntax.in_string()
+            && is_section_header(body, &doc.language)
+            && let Some(prev) = section_start.replace(line)
+            && let Some(end) = last_non_empty.filter(|&end| end > prev)
+        {
+            scan.candidates.push((prev, end, 1));
+        }
+        last_non_empty = Some(line);
         if fence || !syntax.in_comment() && !syntax.in_string() {
             let indent = source[..source.len() - body.len()]
                 .bytes()
@@ -485,6 +530,11 @@ fn discover(doc: &Document, starts: &mut Vec<usize>) -> Vec<Region> {
                 }
             }
         }
+    }
+    if let Some(prev) = section_start
+        && let Some(end) = last_non_empty.filter(|&end| end > prev)
+    {
+        scan.candidates.push((prev, end, 1));
     }
     scan.indent(starts.len(), 0);
     scan.candidates
@@ -695,5 +745,52 @@ next();"#,
         assert_eq!(peer.head, 0); // Previous byte 3 was inside the first scalar.
         assert_eq!(peer.anchor, peer.head);
         assert_eq!(peer.folds.marker(0), None);
+    }
+
+    #[test]
+    fn devops_configs_detect_languages_and_fold_sections_stages_and_nginx_blocks() {
+        let systemd = document(
+            "/etc/systemd/system/arcnix.service",
+            "[Unit]\nDescription=Arcnix\n\n[Service]\nExecStart=/usr/bin/arcnix\nRestart=always\n\n[Install]\nWantedBy=multi-user.target\n",
+        );
+        assert_eq!(systemd.language, "INI");
+        assert_eq!(systemd.title, "arcnix.service");
+        let mut ed = Editor::default();
+        ed.resync(&systemd);
+        assert_eq!(
+            ed.folds.regions().collect::<Vec<_>>(),
+            [(0, 1), (3, 5), (7, 8)]
+        );
+
+        let toml = document(
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"demo\"\n",
+        );
+        ed.resync(&toml);
+        assert_eq!(ed.folds.regions().collect::<Vec<_>>(), [(0, 2), (4, 5)]);
+
+        let docker = document(
+            "Dockerfile.prod",
+            "FROM rust:1.100 AS builder\nWORKDIR /src\nRUN cargo build --release\n\nFROM debian:bookworm-slim\nCOPY --from=builder /src/target/release/app /app\n",
+        );
+        assert_eq!(docker.language, "Dockerfile");
+        ed.resync(&docker);
+        assert_eq!(ed.folds.regions().collect::<Vec<_>>(), [(0, 2), (4, 5)]);
+
+        // Unbalanced `{` inside `#` comments no longer corrupts Nginx block folding.
+        let nginx = document(
+            "/etc/myapp/proxy.conf",
+            "# ignore stray { in comment\nserver {\n    listen 443 ssl;\n    location /api {\n        proxy_pass http://127.0.0.1:8080;\n    }\n}\n",
+        );
+        assert_eq!(nginx.language, "Nginx");
+        ed.resync(&nginx);
+        assert_eq!(ed.folds.regions().collect::<Vec<_>>(), [(1, 5), (3, 4)]);
+
+        let shebang = Document::untitled(99, "#!/usr/bin/env bash\necho ok\n");
+        assert_eq!(shebang.language, "Shell");
+        assert_eq!(
+            crate::model::language(std::path::Path::new("/work/.env.production")),
+            "Shell"
+        );
     }
 }
