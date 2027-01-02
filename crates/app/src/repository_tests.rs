@@ -70,6 +70,7 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> String {
 pub(in crate::app) fn init(root: &Path, title: &str) -> PathBuf {
     fs::create_dir_all(root).unwrap();
     git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "core.autocrlf", "false"]);
     fs::write(root.join("same.txt"), "shared\n").unwrap();
     git(root, &["add", "same.txt"]);
     git(root, &["commit", "-qm", title]);
