@@ -1,5 +1,6 @@
 //! Static Rust test discovery. Only an explicit run constructs a Cargo plan.
 //! No build scripts, dependency resolution or procedural macros run on scan.
+pub mod adapter;
 pub mod catalog;
 pub mod continuous;
 pub mod coverage;
@@ -22,6 +23,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use adapter::{
+    GoTestAdapter, PytestAdapter, SuiteCase, SuiteStreamTracker, TestAdapter, TestFramework,
+    discover_polyglot,
+};
 pub use catalog::{Catalog, catalog};
 pub use discover::discover;
 pub use tracker::{Outcome, State, Tracker};
