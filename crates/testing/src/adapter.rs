@@ -1980,14 +1980,17 @@ impl TestAdapter for VitestAdapter {
             return Err("Select a Vitest test to run".into());
         }
         let canonical_root = canonical_workspace_root(root)?;
-        #[allow(clippy::type_complexity)]
-        let mut batches: Vec<(
-            PathBuf,
-            BTreeMap<String, PathBuf>,
-            BTreeMap<PathBuf, Vec<VitestMatcher>>,
-            Vec<String>,
-            usize,
-        )> = Vec::new();
+        // Each CLI pattern applies to every selected file. Keep unrelated selections
+        // in separate invocations so a title in one file cannot select tests in another.
+        struct Batch {
+            scope: PathBuf,
+            file: PathBuf,
+            filter: String,
+            matchers: Vec<VitestMatcher>,
+            patterns: Vec<String>,
+            used: usize,
+        }
+        let mut batches: Vec<Batch> = Vec::new();
 
         for (idx, case) in cases.iter().enumerate() {
             if case.framework != TestFramework::Vitest
@@ -2019,28 +2022,35 @@ impl TestAdapter for VitestAdapter {
             let match_regex =
                 regex::Regex::new(&format!("^{}$", vitest_symbol_pattern(&case.symbol, " > ")))
                     .map_err(|e| format!("Invalid Vitest pattern: {e}"))?;
-            let add_units = rel_file.len() + cli_frag.len() + 2;
-
-            let pos = batches.iter().position(|(s, _, _, _, used)| {
-                s == &canon_scope && used + add_units <= MAX_ARG_UNITS
-            });
-            let slot = match pos {
-                Some(s) => s,
-                None => {
-                    batches.push((canon_scope, BTreeMap::new(), BTreeMap::new(), Vec::new(), 0));
+            let units = cli_frag.len() + 1;
+            let filter = format!("./{rel_file}");
+            if filter.len() + units > MAX_ARG_UNITS {
+                return Err("Vitest selection exceeds the command length limit".into());
+            }
+            let pos = batches
+                .iter()
+                .position(|b| {
+                    b.scope == canon_scope
+                        && b.file == canon_file
+                        && b.used + units <= MAX_ARG_UNITS
+                })
+                .unwrap_or_else(|| {
+                    batches.push(Batch {
+                        scope: canon_scope,
+                        file: canon_file,
+                        used: filter.len(),
+                        filter,
+                        matchers: Vec::new(),
+                        patterns: Vec::new(),
+                    });
                     batches.len() - 1
-                }
-            };
-            let batch = &mut batches[slot];
-            if !batch.1.contains_key(&rel_file) {
-                batch.4 += rel_file.len() + 1;
-                batch.1.insert(rel_file, canon_file.clone());
+                });
+            let batch = &mut batches[pos];
+            if !batch.patterns.contains(&cli_frag) {
+                batch.used += units;
+                batch.patterns.push(cli_frag);
             }
-            if !batch.3.contains(&cli_frag) {
-                batch.4 += cli_frag.len() + 1;
-                batch.3.push(cli_frag);
-            }
-            batch.2.entry(canon_file).or_default().push(VitestMatcher {
+            batch.matchers.push(VitestMatcher {
                 case_index: idx,
                 exact_symbol: case.symbol.clone(),
                 pattern: match_regex,
@@ -2050,18 +2060,27 @@ impl TestAdapter for VitestAdapter {
         let npx_prog = if cfg!(windows) { "npx.cmd" } else { "npx" };
         let mut plan_steps = Vec::with_capacity(batches.len());
         let mut tracker_steps = Vec::with_capacity(batches.len());
-        for (scope_dir, rel_files, file_matchers, cli_frags, _) in batches {
+        for Batch {
+            scope: scope_dir,
+            file,
+            filter,
+            matchers,
+            patterns: cli_frags,
+            ..
+        } in batches
+        {
             let name_pattern = format!("^({})$", cli_frags.join("|"));
-            let mut args = vec![
+            let args = vec![
                 "--no-install".into(),
                 "vitest".into(),
                 "run".into(),
                 "--reporter=json".into(),
                 "--testNamePattern".into(),
                 name_pattern,
-                "--".into(),
+                // Vitest ignores file filters after "--". The explicit relative prefix
+                // keeps the validated file argument distinct from options.
+                filter,
             ];
-            args.extend(rel_files.into_keys());
             plan_steps.push(Step {
                 label: "vitest".into(),
                 program: PathBuf::from(npx_prog),
@@ -2073,7 +2092,7 @@ impl TestAdapter for VitestAdapter {
             });
             tracker_steps.push(VitestStep {
                 scope_dir,
-                files: file_matchers,
+                files: BTreeMap::from([(file, matchers)]),
                 buffer: String::new(),
                 parsed: false,
             });
@@ -2396,14 +2415,18 @@ describe("AuthService", () => {
         );
 
         let (plan, mut tracker) = VitestAdapter.plan_and_track(&root, &cases).unwrap();
-        assert_eq!(plan.steps.len(), 1);
-        assert!(plan.steps[0].args.contains(&"--no-install".to_owned()));
-        assert!(plan.steps[0].args.contains(&"--reporter=json".to_owned()));
-        let sep = plan.steps[0].args.iter().position(|a| a == "--").unwrap();
-        assert_eq!(
-            &plan.steps[0].args[sep + 1..],
-            ["src/auth.test.ts", "src/ui.test.ts"]
-        );
+        assert_eq!(plan.steps.len(), 2);
+        for (step, file) in plan
+            .steps
+            .iter()
+            .zip(["./src/auth.test.ts", "./src/ui.test.ts"])
+        {
+            assert!(step.args.contains(&"--no-install".to_owned()));
+            assert!(step.args.contains(&"--reporter=json".to_owned()));
+            assert!(!step.args.iter().any(|arg| arg == "--"));
+            assert_eq!(step.args.last().unwrap(), file);
+        }
+        assert!(!plan.steps[1].args.iter().any(|arg| arg.contains("ttl")));
 
         // Simulate Vitest JSON output where:
         // - `auth.test.ts`'s `verifies Ed25519 signature` PASSES, while `ui.test.ts`'s identical symbol FAILS!
@@ -2454,11 +2477,13 @@ describe("AuthService", () => {
                 }
             ]
         });
-        tracker.observe_line(0, "vite v6.0.0 building test bundle...");
-        for line in serde_json::to_string_pretty(&report_json).unwrap().lines() {
-            tracker.observe_line(0, line);
+        for step in 0..2 {
+            tracker.observe_line(step, "vite v6.0.0 building test bundle...");
+            for line in serde_json::to_string_pretty(&report_json).unwrap().lines() {
+                tracker.observe_line(step, line);
+            }
+            tracker.finish_step(step, false);
         }
-        tracker.finish_step(0, false);
 
         let res = tracker.results();
         assert_eq!(res[0].state, State::Passed);

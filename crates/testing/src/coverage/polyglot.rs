@@ -377,6 +377,7 @@ impl Report {
 
         let body = profile.strip_prefix('\u{feff}').unwrap_or(profile);
         let mut saw_mode = false;
+        let mut set_mode = false;
 
         for (idx, raw_line) in body.lines().enumerate() {
             let line_no = idx + 1;
@@ -395,6 +396,7 @@ impl Report {
                         "Unsupported Go coverprofile mode at line {line_no}"
                     ));
                 }
+                set_mode = mode.trim() == "set";
                 saw_mode = true;
                 continue;
             }
@@ -404,12 +406,16 @@ impl Report {
                 return Err(LIMIT.into());
             }
 
-            let mut fields = trimmed.split_whitespace();
-            let (Some(loc_token), Some(stmt_token), Some(cnt_token), None) =
-                (fields.next(), fields.next(), fields.next(), fields.next())
-            else {
-                return Err(format!("Invalid Go coverprofile entry at line {line_no}"));
-            };
+            // The last two fields are numeric. Source paths can contain spaces.
+            let invalid = || format!("Invalid Go coverprofile entry at line {line_no}");
+            let (prefix, cnt_token) = trimmed
+                .rsplit_once(char::is_whitespace)
+                .ok_or_else(invalid)?;
+            let (loc_token, stmt_token) = prefix
+                .trim_end()
+                .rsplit_once(char::is_whitespace)
+                .ok_or_else(invalid)?;
+            let loc_token = loc_token.trim_end();
             let (file_spec, coords) = loc_token
                 .rsplit_once(':')
                 .ok_or_else(|| format!("Missing ':' in Go coverprofile at line {line_no}"))?;
@@ -459,7 +465,11 @@ impl Report {
                 .or_default()
                 .entry((start_line, start_col, end_line, end_col))
                 .or_insert(0);
-            *entry = entry.saturating_add(count);
+            *entry = if set_mode {
+                u64::from(*entry != 0 || count != 0)
+            } else {
+                entry.saturating_add(count)
+            };
         }
 
         if !saw_mode {
@@ -467,6 +477,7 @@ impl Report {
         }
 
         let mut report = Report::default();
+        let mut expanded = 0usize;
         for (path, blocks) in file_blocks {
             let Some(source) = sources.get(&path) else {
                 continue;
@@ -484,6 +495,10 @@ impl Report {
                 } else {
                     end_line.min(source.last)
                 };
+                expanded = expanded.saturating_add(effective_end - start_line + 1);
+                if expanded > MAX_POINTS {
+                    return Err(LIMIT.into());
+                }
                 for line_num in start_line..=effective_end {
                     per_line_blocks.entry(line_num).or_default().push(hits);
                 }
@@ -778,6 +793,18 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_set_merges_duplicate_hits_in_paths_with_spaces() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let file = root.join("my file.go");
+        fs::write(&file, "package x\nfunc f() {}\n").unwrap();
+        let row = "my file.go:2.1,2.12 1 1\n";
+        let report =
+            Report::parse_go_coverprofile(&root, &root, &format!("mode: set\n{row}{row}")).unwrap();
+        assert_eq!(report.files[&file].lines[&2].hits, 1);
+    }
 
     #[test]
     fn go_coverprofile_resolves_module_paths_merges_duplicate_blocks_and_flags_partial_lines() {
