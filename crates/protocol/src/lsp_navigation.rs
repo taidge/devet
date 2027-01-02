@@ -1,6 +1,6 @@
 //! Typed, zero-based UTF-16 coordinates shared by the LSP dispatcher and
 //! workbench. Preserve the entire hierarchy item when expanding children.
-use super::{Event, Op, Session, file_uri, json_size};
+use super::{Event, Op, Session, UriFlavor, json_size};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -157,7 +157,11 @@ impl Range {
     }
 }
 
-pub(super) fn validate_ranges_request(method: &str, params: &Value) -> Result<(), String> {
+pub(super) fn validate_ranges_request_for(
+    method: &str,
+    params: &Value,
+    flavor: UriFlavor,
+) -> Result<(), String> {
     match method {
         SELECTION => {
             let positions = params["positions"]
@@ -176,7 +180,7 @@ pub(super) fn validate_ranges_request(method: &str, params: &Value) -> Result<()
     }
     params["textDocument"]["uri"]
         .as_str()
-        .and_then(local_path)
+        .and_then(|uri| flavor.decode_uri(uri))
         .ok_or("Range requests require a local document URI")?;
     Ok(())
 }
@@ -360,7 +364,7 @@ pub fn local_path(input: &str) -> Option<PathBuf> {
 }
 
 impl Item {
-    fn parse(raw: &Value, budget: &mut usize) -> Option<Self> {
+    fn parse(raw: &Value, budget: &mut usize, flavor: UriFlavor) -> Option<Self> {
         let name = raw["name"].as_str()?;
         if name.len() > 1024 || name.trim().is_empty() || name.chars().any(char::is_control) {
             return None;
@@ -371,7 +375,7 @@ impl Item {
         if selection.start < range.start || selection.end > range.end {
             return None;
         }
-        let path = local_path(raw["uri"].as_str()?)?;
+        let path = flavor.decode_uri(raw["uri"].as_str()?)?;
         let limit = (*budget).min(MAX_RAW_ITEM);
         *budget -= json_size(raw, limit)?;
         let detail = raw["detail"]
@@ -419,7 +423,11 @@ fn sites(value: &Value) -> Vec<Range> {
     ranges
 }
 
-fn parse(direction: Option<Direction>, value: &Value) -> Result<Vec<Edge>, String> {
+fn parse(
+    direction: Option<Direction>,
+    value: &Value,
+    flavor: UriFlavor,
+) -> Result<Vec<Edge>, String> {
     if value.is_null() {
         return Ok(vec![]);
     }
@@ -434,7 +442,7 @@ fn parse(direction: Option<Direction>, value: &Value) -> Result<Vec<Edge>, Strin
             Some(Direction::Outgoing) => &entry["to"],
             _ => entry,
         };
-        let Some(item) = Item::parse(raw, &mut budget) else {
+        let Some(item) = Item::parse(raw, &mut budget, flavor) else {
             continue;
         };
         let sites = match direction {
@@ -457,14 +465,26 @@ fn parse(direction: Option<Direction>, value: &Value) -> Result<Vec<Edge>, Strin
 }
 
 pub fn roots(value: &Value) -> Result<Vec<Item>, String> {
-    Ok(parse(None, value)?
+    roots_for(value, UriFlavor::Host)
+}
+
+pub fn roots_for(value: &Value, flavor: UriFlavor) -> Result<Vec<Item>, String> {
+    Ok(parse(None, value, flavor)?
         .into_iter()
         .map(|edge| edge.item)
         .collect())
 }
 
 pub fn children(direction: Direction, value: &Value) -> Result<Vec<Edge>, String> {
-    parse(Some(direction), value)
+    children_for(direction, value, UriFlavor::Host)
+}
+
+pub fn children_for(
+    direction: Direction,
+    value: &Value,
+    flavor: UriFlavor,
+) -> Result<Vec<Edge>, String> {
+    parse(Some(direction), value, flavor)
 }
 
 pub fn highlights(value: &Value) -> Vec<Highlight> {
@@ -540,10 +560,10 @@ impl Session<'_> {
         if !self.pending.values().any(|p| stale(&p.packet)) {
             return Ok(());
         }
-        let Ok(uri) = file_uri(path) else {
+        let Ok(uri) = self.encode_uri(path) else {
             return Ok(());
         };
-        let normalized = std::cell::LazyCell::new(|| local_path(&uri));
+        let normalized = std::cell::LazyCell::new(|| self.decode_uri(&uri));
         let cancelled: Vec<_> = self
             .pending
             .iter()
@@ -554,7 +574,9 @@ impl Session<'_> {
                 }
                 let requested = packet["params"]["textDocument"]["uri"].as_str()?;
                 (requested == uri
-                    || local_path(requested).is_some_and(|p| normalized.as_ref() == Some(&p)))
+                    || self
+                        .decode_uri(requested)
+                        .is_some_and(|p| normalized.as_ref() == Some(&p)))
                 .then_some(id)
             })
             .collect();
@@ -610,11 +632,11 @@ impl Session<'_> {
                 character,
                 ..
             } = self.highlights.remove(&path).unwrap();
-            let params = file_uri(&path).and_then(|uri| {
+            let params = self.encode_uri(&path).and_then(|uri| {
                 if line > MAX_POSITION || character > MAX_POSITION {
                     return Err("Invalid highlight position".into());
                 }
-                if local_path(&uri).is_none() {
+                if self.decode_uri(&uri).is_none() {
                     return Err("Document highlights require a local file".into());
                 }
                 Ok(json!({
@@ -637,7 +659,7 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lsp::{INIT, SyncOptions};
+    use crate::lsp::{INIT, SyncOptions, file_uri};
     use std::{cell::RefCell, sync::mpsc};
 
     fn path(name: &str) -> PathBuf {

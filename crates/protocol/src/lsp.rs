@@ -31,9 +31,12 @@ mod list;
 pub mod navigation;
 #[path = "lsp_semantic.rs"]
 mod semantic;
+#[path = "lsp_transport.rs"]
+pub mod transport;
 #[path = "lsp_workspace_diagnostics.rs"]
 pub mod workspace_diagnostics;
 pub use semantic::{SemanticLegend, SemanticSnapshot};
+pub use transport::{ConnectOptions, Connection, TransportControl, UriFlavor};
 
 #[derive(Clone, Debug)]
 pub struct Server {
@@ -139,6 +142,26 @@ impl Client {
         let events = tx.clone();
         let dispatcher = thread::spawn(move || {
             if let Err(reason) = run(&root, server, &notify, events, rx) {
+                notify(Event::Stopped(reason));
+            }
+        });
+        Self {
+            tx,
+            dispatcher: Some(dispatcher),
+        }
+    }
+
+    /// Connect an LSP dispatcher over any bidirectional byte stream (such as an SSH
+    /// `exec` channel or an in-memory test pipe) using explicit URI and PID rules.
+    pub fn connect(
+        options: ConnectOptions,
+        connection: Connection,
+        notify: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Self {
+        let (tx, rx) = apply::Channel::new();
+        let events = tx.clone();
+        let dispatcher = thread::spawn(move || {
+            if let Err(reason) = run_connection(options, connection, &notify, events, rx) {
                 notify(Event::Stopped(reason));
             }
         });
@@ -325,10 +348,23 @@ fn json_size(value: &Value, limit: usize) -> Option<usize> {
 
 struct Process(Child);
 
-impl Drop for Process {
-    fn drop(&mut self) {
+impl TransportControl for Process {
+    fn poll_exit(&mut self) -> Option<String> {
+        match self.0.try_wait() {
+            Ok(Some(status)) => Some(format!("Language server exited: {status}")),
+            _ => None,
+        }
+    }
+
+    fn terminate(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.terminate();
     }
 }
 
@@ -339,10 +375,6 @@ fn run(
     tx: apply::Channel,
     rx: Receiver<Input>,
 ) -> Result<(), String> {
-    let folder = json!({
-        "uri": file_uri(root)?,
-        "name": root.file_name().unwrap_or(root.as_os_str()).to_string_lossy(),
-    });
     let mut cmd = Command::new(&server.executable);
     cmd.args(&server.args)
         .current_dir(root)
@@ -354,12 +386,64 @@ fn run(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    let mut process = Process(
-        cmd.spawn()
-            .map_err(|e| format!("{}: {e}", server.executable.display()))?,
-    );
-    let mut stdout = BufReader::new(process.0.stdout.take().unwrap());
-    let mut stdin = process.0.stdin.take().unwrap();
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("{}: {e}", server.executable.display()))?;
+    let stdout = child.stdout.take().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let rust = server
+        .executable
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.to_ascii_lowercase().contains("rust-analyzer"))
+        || server.args.iter().any(|arg| arg.contains("rust-analyzer"));
+    run_connection(
+        ConnectOptions::local(root, rust),
+        Connection::new(stdout, stdin, Process(child)),
+        notify,
+        tx,
+        rx,
+    )
+}
+
+fn workspace_folder_name(root: &Path, flavor: UriFlavor) -> String {
+    if flavor == UriFlavor::Posix
+        && let Some(text) = root.to_str()
+    {
+        let trimmed = text.trim_end_matches('/');
+        let name = trimmed.rsplit('/').next().unwrap_or_default();
+        return if name.is_empty() {
+            "/".into()
+        } else {
+            name.to_owned()
+        };
+    }
+    root.file_name()
+        .unwrap_or(root.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn run_connection(
+    options: ConnectOptions,
+    connection: Connection,
+    notify: &dyn Fn(Event),
+    tx: apply::Channel,
+    rx: Receiver<Input>,
+) -> Result<(), String> {
+    let Connection {
+        reader,
+        mut writer,
+        mut control,
+    } = connection;
+    let folder_name = options
+        .workspace_name
+        .unwrap_or_else(|| workspace_folder_name(&options.root, options.uri_flavor));
+    let folder = json!({
+        "uri": options.uri_flavor.encode_path(&options.root)?,
+        "name": folder_name,
+    });
+    let mut stdout = BufReader::new(reader);
     let incoming = tx.clone();
     thread::spawn(move || {
         loop {
@@ -380,7 +464,7 @@ fn run(
     let replies = tx.clone();
     thread::spawn(move || {
         for message in writes {
-            if let Err(e) = write_frame(&mut stdin, &message) {
+            if let Err(e) = write_frame(&mut writer, &message) {
                 let _ = tx.send(Input::Failed(format!("LSP write failed: {e}")));
                 break;
             }
@@ -388,18 +472,16 @@ fn run(
     });
 
     let mut session = Session::connected(wire, notify, folder, replies);
-    // Keep the native workspace path, including any Windows verbatim prefix.
-    session.file_operations = files::Capabilities::for_root(root);
-    let rust = server
-        .executable
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.to_ascii_lowercase().contains("rust-analyzer"))
-        || server.args.iter().any(|arg| arg.contains("rust-analyzer"));
-    session.initialize(rust)?;
+    session.uri_flavor = options.uri_flavor;
+    session.local_process_id = options.local_process_id;
+    // Keep the native or remote workspace path, including any Windows verbatim prefix.
+    session.file_operations =
+        files::Capabilities::for_root_with_flavor(&options.root, options.uri_flavor);
+    session.initialize(options.rust_analyzer)?;
     let started = Instant::now();
     loop {
         if session.sync.is_none() && started.elapsed() > Duration::from_secs(60) {
+            control.terminate();
             return Err("Language server initialization timed out".into());
         }
         session.expire()?;
@@ -415,16 +497,20 @@ fn run(
             Ok(Input::Work(op)) => session.work(op)?,
             Ok(Input::Incoming(msg)) => session.receive(msg)?,
             Ok(Input::ApplyResult(result)) => session.apply_result(result)?,
-            Ok(Input::Failed(error)) => return Err(error),
+            Ok(Input::Failed(error)) => {
+                control.terminate();
+                return Err(error);
+            }
             Ok(Input::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 if session.sync.is_some() {
-                    session.stop(&rx, &mut process.0);
+                    session.stop(&rx, &mut *control);
                 }
+                control.terminate();
                 return Ok(());
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Ok(Some(status)) = process.0.try_wait() {
-                    return Err(format!("Language server exited: {status}"));
+                if let Some(reason) = control.poll_exit() {
+                    return Err(reason);
                 }
             }
         }
@@ -616,6 +702,8 @@ struct Session<'a> {
     applying: Option<apply::Request>,
     notify: &'a dyn Fn(Event),
     folder: Value,
+    uri_flavor: UriFlavor,
+    local_process_id: bool,
     sync: Option<SyncOptions>,
     file_operations: files::Capabilities,
     queue: Vec<Op>,
@@ -650,6 +738,8 @@ impl<'a> Session<'a> {
             applying: None,
             notify,
             folder,
+            uri_flavor: UriFlavor::Host,
+            local_process_id: true,
             sync: None,
             file_operations: files::Capabilities::default(),
             queue: Vec::new(),
@@ -665,6 +755,14 @@ impl<'a> Session<'a> {
         }
     }
 
+    pub(super) fn encode_uri(&self, path: &Path) -> Result<String, String> {
+        self.uri_flavor.encode_path(path)
+    }
+
+    pub(super) fn decode_uri(&self, uri: &str) -> Option<PathBuf> {
+        self.uri_flavor.decode_uri(uri)
+    }
+
     fn send(&self, value: Value) -> Result<(), String> {
         self.wire
             .try_send(value)
@@ -672,10 +770,15 @@ impl<'a> Session<'a> {
     }
 
     fn initialize(&self, rust: bool) -> Result<(), String> {
+        let process_id = if self.local_process_id {
+            json!(std::process::id())
+        } else {
+            Value::Null
+        };
         let mut packet = json!({
             "jsonrpc": "2.0", "id": INIT, "method": "initialize",
             "params": {
-                "processId": std::process::id(),
+                "processId": process_id,
                 "clientInfo": { "name": "Devet", "version": env!("CARGO_PKG_VERSION") },
                 "rootUri": self.folder["uri"],
                 "workspaceFolders": [self.folder],
@@ -787,7 +890,9 @@ impl<'a> Session<'a> {
             },
             Some(inlay::METHOD) => Event::InlayHints {
                 token,
-                data: result.ok().and_then(inlay::decode),
+                data: result
+                    .ok()
+                    .and_then(|v| inlay::decode_for(v, self.uri_flavor)),
             },
             Some(inlay::RESOLVE) => Event::Reply {
                 token,
@@ -858,7 +963,11 @@ impl<'a> Session<'a> {
             self.next_id += 1;
             p.packet["id"] = json!(next);
             if p.workspace.is_some() {
-                p.workspace = Some(workspace_diagnostics::Batch::start(&mut p.packet, next));
+                p.workspace = Some(workspace_diagnostics::Batch::start(
+                    &mut p.packet,
+                    next,
+                    self.uri_flavor,
+                ));
             }
             self.send(p.packet.clone())?;
             self.pending.insert(next, p);
@@ -926,12 +1035,18 @@ impl<'a> Session<'a> {
         }
         if let Op::Request(token, method, params) = &op
             && let Err(error) = match method.as_str() {
-                inlay::RESOLVE => inlay::validate_request(params),
-                lens::METHOD | lens::RESOLVE => lens::LIST.validate_request(method, params),
-                links::METHOD | links::RESOLVE => links::LIST.validate_request(method, params),
-                diagnostics::METHOD => diagnostics::validate_request(params),
-                workspace_diagnostics::METHOD => workspace_diagnostics::validate_request(params),
-                _ => navigation::validate_ranges_request(method, params),
+                inlay::RESOLVE => inlay::validate_request_for(params, self.uri_flavor),
+                lens::METHOD | lens::RESOLVE => {
+                    lens::LIST.validate_request_for(method, params, self.uri_flavor)
+                }
+                links::METHOD | links::RESOLVE => {
+                    links::LIST.validate_request_for(method, params, self.uri_flavor)
+                }
+                diagnostics::METHOD => diagnostics::validate_request_for(params, self.uri_flavor),
+                workspace_diagnostics::METHOD => {
+                    workspace_diagnostics::validate_request_for(params, self.uri_flavor)
+                }
+                _ => navigation::validate_ranges_request_for(method, params, self.uri_flavor),
             }
         {
             (self.notify)(Event::Reply {
@@ -1008,7 +1123,7 @@ impl<'a> Session<'a> {
                 }
             }
             Op::Open(path, language, version, text) => {
-                let uri = file_uri(&path)?;
+                let uri = self.encode_uri(&path)?;
                 if sync.change == 2 {
                     self.ends.insert(path, end(&text));
                 }
@@ -1021,7 +1136,7 @@ impl<'a> Session<'a> {
                 }
             }
             Op::Change(path, version, text) if sync.change > 0 => {
-                let uri = file_uri(&path)?;
+                let uri = self.encode_uri(&path)?;
                 let mut change = json!({});
                 if sync.change == 2 {
                     let last = self
@@ -1038,7 +1153,7 @@ impl<'a> Session<'a> {
             }
             Op::Save(path, text) => {
                 if let Some(include) = sync.save {
-                    let mut params = json!({ "textDocument": { "uri": file_uri(&path)? } });
+                    let mut params = json!({ "textDocument": { "uri": self.encode_uri(&path)? } });
                     if include {
                         params["text"] = Value::String(text);
                     }
@@ -1052,7 +1167,7 @@ impl<'a> Session<'a> {
                 if sync.open_close {
                     self.notice(
                         "textDocument/didClose",
-                        json!({ "textDocument": { "uri": file_uri(&path)? } }),
+                        json!({ "textDocument": { "uri": self.encode_uri(&path)? } }),
                     )?;
                 }
             }
@@ -1123,7 +1238,7 @@ impl<'a> Session<'a> {
         let mut packet = json!({"jsonrpc":"2.0","id":id,"method":method});
         packet["params"] = params;
         let workspace = (method == workspace_diagnostics::METHOD)
-            .then(|| workspace_diagnostics::Batch::start(&mut packet, id));
+            .then(|| workspace_diagnostics::Batch::start(&mut packet, id, self.uri_flavor));
         if workspace.is_some() && !workspace_diagnostics::fits(&packet["params"]) {
             (self.notify)(Event::Reply {
                 token,
@@ -1168,7 +1283,7 @@ impl<'a> Session<'a> {
             }
             if method == "textDocument/publishDiagnostics" {
                 let p = &mut msg["params"];
-                if let Some(path) = p["uri"].as_str().and_then(navigation::local_path)
+                if let Some(path) = p["uri"].as_str().and_then(|u| self.decode_uri(u))
                     && p["diagnostics"].is_array()
                 {
                     (self.notify)(Event::Diagnostics {
@@ -1342,7 +1457,7 @@ impl<'a> Session<'a> {
         self.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
     }
 
-    fn stop(&self, rx: &Receiver<Input>, child: &mut Child) {
+    fn stop(&self, rx: &Receiver<Input>, control: &mut dyn TransportControl) {
         if self
             .send(json!({ "jsonrpc": "2.0", "id": SHUTDOWN, "method": "shutdown" }))
             .is_err()
@@ -1356,7 +1471,7 @@ impl<'a> Session<'a> {
                     if msg["id"] == SHUTDOWN && msg.get("method").is_none() =>
                 {
                     let _ = self.send(json!({ "jsonrpc": "2.0", "method": "exit" }));
-                    while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+                    while Instant::now() < deadline && control.poll_exit().is_none() {
                         thread::sleep(Duration::from_millis(10));
                     }
                     return;

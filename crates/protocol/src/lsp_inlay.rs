@@ -29,7 +29,12 @@ impl Request {
     }
 }
 
+#[cfg(test)]
 pub(super) fn decode(result: Value) -> Option<Vec<Value>> {
+    decode_for(result, UriFlavor::Host)
+}
+
+pub(super) fn decode_for(result: Value, flavor: UriFlavor) -> Option<Vec<Value>> {
     match result {
         Value::Array(mut hints) => {
             // Keep complete provider items in the original order. Avoid
@@ -38,7 +43,7 @@ pub(super) fn decode(result: Value) -> Option<Vec<Value>> {
             let mut remaining = MAX_PAGE - 1; // one byte per item below includes its separator
             hints.retain(|item| {
                 if let Some(bytes) = json_size(item, MAX_HINT.min(remaining.saturating_sub(1)))
-                    && validate_hint(item).is_ok()
+                    && validate_hint(item, flavor).is_ok()
                 {
                     remaining -= bytes + 1;
                     true
@@ -99,7 +104,7 @@ fn command(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn label_text(label: &Value) -> Result<String, String> {
+fn label_text(label: &Value, flavor: UriFlavor) -> Result<String, String> {
     let mut text = String::new();
     match label {
         Value::String(s) => text.push_str(s),
@@ -116,7 +121,7 @@ fn label_text(label: &Value) -> Result<String, String> {
                 if !location.is_null() {
                     location["uri"]
                         .as_str()
-                        .and_then(navigation::local_path)
+                        .and_then(|uri| flavor.decode_uri(uri))
                         .ok_or("Expected a local inlay location")?;
                     navigation::Range::parse(&location["range"])
                         .ok_or("Invalid inlay location range")?;
@@ -164,15 +169,20 @@ fn bounded(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_hint(value: &Value) -> Result<String, String> {
+fn validate_hint(value: &Value, flavor: UriFlavor) -> Result<String, String> {
     navigation::point(&value["position"]).ok_or("Missing or invalid inlay position")?;
     validate_fields(value)?;
-    label_text(&value["label"])
+    label_text(&value["label"], flavor)
 }
 
+#[cfg(test)]
 pub(super) fn validate_request(value: &Value) -> Result<(), String> {
+    validate_request_for(value, UriFlavor::Host)
+}
+
+pub(super) fn validate_request_for(value: &Value, flavor: UriFlavor) -> Result<(), String> {
     bounded(value)?;
-    validate_hint(value).map(|_| ())
+    validate_hint(value, flavor).map(|_| ())
 }
 
 pub(super) fn bounded_reply(value: Value) -> Result<Value, String> {
@@ -184,8 +194,13 @@ pub(super) fn bounded_reply(value: Value) -> Result<Value, String> {
 /// padding, kind or label text. The caller checks document revision, UTF-16
 /// boundaries and edit conflicts against the requesting snapshot.
 pub fn resolved(original: &Value, result: &Value) -> Result<Value, String> {
+    resolved_for(original, result, UriFlavor::Host)
+}
+
+/// Merge a partial `inlayHint/resolve` result using `flavor` for part locations.
+pub fn resolved_for(original: &Value, result: &Value, flavor: UriFlavor) -> Result<Value, String> {
     bounded(original)?;
-    let original_text = validate_hint(original)?;
+    let original_text = validate_hint(original, flavor)?;
     bounded(result)?;
     validate_fields(result)?;
     if let Some(position) = result.get("position")
@@ -200,7 +215,7 @@ pub fn resolved(original: &Value, result: &Value) -> Result<Value, String> {
         }
     }
     if let Some(label) = result.get("label") {
-        if label_text(label)? != original_text {
+        if label_text(label, flavor)? != original_text {
             return Err("Resolved inlay label changed".into());
         }
         if let Some(parts) = label.as_array() {
@@ -265,7 +280,7 @@ impl Session<'_> {
                 break;
             };
             let req = self.inlays.remove(&token).unwrap();
-            let Ok(uri) = file_uri(&req.path) else {
+            let Ok(uri) = self.encode_uri(&req.path) else {
                 (self.notify)(Event::InlayHints { token, data: None });
                 continue;
             };

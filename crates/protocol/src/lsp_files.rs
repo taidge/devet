@@ -107,20 +107,31 @@ impl Filter {
 #[derive(Debug, Clone, Default)]
 pub struct Capabilities {
     root: PathBuf,
+    flavor: UriFlavor,
     // None identifies a static registration and cannot be removed by ID.
     registrations: HashMap<(&'static str, Option<String>), Arc<[Filter]>>,
 }
 
 impl Capabilities {
+    #[cfg(test)]
     pub(super) fn for_root(root: &Path) -> Self {
+        Self::for_root_with_flavor(root, UriFlavor::Host)
+    }
+
+    pub(super) fn for_root_with_flavor(root: &Path, flavor: UriFlavor) -> Self {
         Self {
             root: root.to_owned(),
+            flavor,
             ..Self::default()
         }
     }
 
     pub fn from_server(root: &Path, caps: &Value) -> Self {
-        let mut result = Self::for_root(root);
+        Self::from_server_with_flavor(root, UriFlavor::Host, caps)
+    }
+
+    pub fn from_server_with_flavor(root: &Path, flavor: UriFlavor, caps: &Value) -> Self {
+        let mut result = Self::for_root_with_flavor(root, flavor);
         result.initialize(caps);
         result
     }
@@ -157,7 +168,11 @@ impl Capabilities {
     }
 
     fn inside(&self, path: &Path) -> bool {
-        self.root.is_absolute()
+        let valid_root = match self.flavor {
+            UriFlavor::Host => self.root.is_absolute(),
+            UriFlavor::Posix => self.root.to_str().is_some_and(|s| s.starts_with('/')),
+        };
+        valid_root
             && path.strip_prefix(&self.root).is_ok_and(|relative| {
                 !relative.as_os_str().is_empty()
                     && relative
@@ -179,9 +194,9 @@ impl Capabilities {
         }) {
             return None;
         }
-        let uri = file_uri(first).ok()?;
+        let uri = self.flavor.encode_path(first).ok()?;
         Some(if let Some(new) = second {
-            json!({"oldUri":uri,"newUri":file_uri(new).ok()?})
+            json!({"oldUri":uri,"newUri":self.flavor.encode_path(new).ok()?})
         } else {
             json!({"uri":uri})
         })
