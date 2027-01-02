@@ -8,12 +8,17 @@ use std::{
 use ignore::WalkBuilder;
 use tempfile::NamedTempFile;
 
+pub mod encoding;
 pub mod ops;
 use devet_pattern as pattern;
 mod scoped;
 pub mod search_editor;
 pub use devet_explorer::{excluded, relocated, selection};
 mod watcher;
+pub use encoding::{
+    BinaryPreview, DecodedText, LoadedFile, ReadPolicy, TextEncoding, decode_bytes,
+    format_hex_preview, read_with_policy, save_encoded,
+};
 pub use pattern::{MAX_BYTES, Options, Pattern};
 pub use scoped::{
     DocumentSource, FileReplacement, LocalSource, ReplacementMatch, ScopeFilter, SourceText,
