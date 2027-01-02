@@ -1,6 +1,7 @@
 //! Pluggable byte-stream transport and target-OS URI mapping for local and
 //! remote (SSH, WSL, container) LSP sessions.
 use super::{file_uri, navigation};
+use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -203,6 +204,11 @@ pub struct ConnectOptions {
     /// (`null`) for remote servers so they do not watch a foreign machine's PID.
     pub local_process_id: bool,
     pub rust_analyzer: bool,
+    /// Explicit `initialize.params.initializationOptions` override. When `None`
+    /// and `rust_analyzer` is `true`, the merged `"rust-analyzer"` settings section is sent.
+    pub initialization_options: Option<Value>,
+    /// Custom `workspace/configuration` settings deep-merged over Devet's defaults.
+    pub settings: Value,
 }
 
 impl ConnectOptions {
@@ -213,6 +219,8 @@ impl ConnectOptions {
             uri_flavor: UriFlavor::Host,
             local_process_id: true,
             rust_analyzer,
+            initialization_options: None,
+            settings: json!({}),
         }
     }
 
@@ -223,7 +231,39 @@ impl ConnectOptions {
             uri_flavor: UriFlavor::Posix,
             local_process_id: false,
             rust_analyzer,
+            initialization_options: None,
+            settings: json!({}),
         }
+    }
+
+    pub fn with_initialization_options(mut self, options: Value) -> Self {
+        self.initialization_options = Some(options);
+        self
+    }
+
+    pub fn with_settings(mut self, settings: Value) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// Opt-in helper enabling `rust-analyzer` save checks, build scripts, and
+    /// procedural macro expansion on top of Devet's safe defaults.
+    ///
+    /// Build scripts and procedural macros execute code during analysis, so this
+    /// remains disabled by default and should only be enabled from trusted user
+    /// configuration or explicitly trusted workspaces.
+    pub fn with_full_rust_analysis(mut self) -> Self {
+        super::merge_json(
+            &mut self.settings,
+            &json!({
+                "rust-analyzer": {
+                    "checkOnSave": true,
+                    "cargo": { "buildScripts": { "enable": true } },
+                    "procMacro": { "enable": true }
+                }
+            }),
+        );
+        self
     }
 }
 
@@ -560,5 +600,212 @@ mod tests {
             packets[0].1["files"][0]["newUri"],
             "file:///srv/app/src/new.rs"
         );
+    }
+
+    #[test]
+    fn configurable_settings_enable_rust_macros_and_stream_did_change_configuration() {
+        let client_to_server = MemoryPipe::default();
+        let server_to_client = MemoryPipe::default();
+        let mut server_reader = io::BufReader::new(client_to_server.clone());
+        let mut server_writer = server_to_client.clone();
+
+        let (cfg_done_tx, cfg_done_rx) = mpsc::channel();
+        let server_thread = thread::spawn(move || {
+            let init = read_frame(&mut server_reader).unwrap();
+            let init_opts = &init["params"]["initializationOptions"];
+            assert_eq!(init_opts["checkOnSave"], true);
+            assert_eq!(init_opts["procMacro"]["enable"], true);
+            assert_eq!(init_opts["cargo"]["buildScripts"]["enable"], true);
+            // Preserves default inlayHints & lens configuration alongside overrides.
+            assert_eq!(init_opts["inlayHints"]["typeHints"]["enable"], true);
+            assert_eq!(init_opts["lens"]["enable"], true);
+
+            write_frame(
+                &mut server_writer,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": { "capabilities": { "textDocumentSync": 1 } }
+                }),
+            )
+            .unwrap();
+            assert_eq!(
+                read_frame(&mut server_reader).unwrap()["method"],
+                "initialized"
+            );
+
+            // Server queries `workspace/configuration` for both Rust and Python sections.
+            write_frame(
+                &mut server_writer,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 77,
+                    "method": "workspace/configuration",
+                    "params": {
+                        "items": [
+                            { "section": "rust-analyzer.procMacro" },
+                            { "section": "python.analysis.typeCheckingMode" },
+                            { "section": "unknown.section" }
+                        ]
+                    }
+                }),
+            )
+            .unwrap();
+            let cfg_reply = read_frame(&mut server_reader).unwrap();
+            assert_eq!(
+                cfg_reply["result"],
+                json!([{ "enable": true }, "strict", null])
+            );
+            cfg_done_tx.send(()).unwrap();
+
+            // Dynamic settings hot-reload triggers `workspace/didChangeConfiguration`.
+            let changed = read_frame(&mut server_reader).unwrap();
+            assert_eq!(changed["method"], "workspace/didChangeConfiguration");
+            assert_eq!(
+                changed["params"]["settings"]["python"]["analysis"]["typeCheckingMode"],
+                "basic"
+            );
+
+            let shutdown = read_frame(&mut server_reader).unwrap();
+            write_frame(
+                &mut server_writer,
+                &json!({ "jsonrpc": "2.0", "id": shutdown["id"], "result": null }),
+            )
+            .unwrap();
+            assert_eq!(read_frame(&mut server_reader).unwrap()["method"], "exit");
+        });
+
+        let mut options = ConnectOptions::remote_posix("/srv/workspace", true)
+            .with_settings(json!({
+                "python": { "analysis": { "typeCheckingMode": "strict" } }
+            }))
+            .with_full_rust_analysis();
+        options.workspace_name = Some("remote-crate".into());
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let client = Client::connect(
+            options,
+            Connection::streams(server_to_client, client_to_server),
+            move |event| {
+                if matches!(event, Event::Ready) {
+                    let _ = ready_tx.send(());
+                }
+            },
+        );
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        cfg_done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        client.update_settings(json!({
+            "python": { "analysis": { "typeCheckingMode": "basic" } }
+        }));
+        client.shutdown();
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn update_settings_during_initialize_pushes_did_change_configuration_after_initialized() {
+        let client_to_server = MemoryPipe::default();
+        let server_to_client = MemoryPipe::default();
+        let mut server_reader = io::BufReader::new(client_to_server.clone());
+        let mut server_writer = server_to_client.clone();
+        let (init_seen_tx, init_seen_rx) = mpsc::channel();
+        let (release_init_tx, release_init_rx) = mpsc::channel();
+
+        let server_thread = thread::spawn(move || {
+            let init = read_frame(&mut server_reader).unwrap();
+            assert_eq!(init["method"], "initialize");
+            // Safe defaults remain off unless explicitly opted in.
+            assert_eq!(
+                init["params"]["initializationOptions"]["procMacro"]["enable"],
+                false
+            );
+            assert_eq!(
+                init["params"]["initializationOptions"]["checkOnSave"],
+                false
+            );
+
+            init_seen_tx.send(()).unwrap();
+            release_init_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+
+            write_frame(
+                &mut server_writer,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": { "capabilities": { "textDocumentSync": 1 } }
+                }),
+            )
+            .unwrap();
+
+            // `initialized` must arrive first, followed immediately by the coalesced
+            // `workspace/didChangeConfiguration`, before any queued `didOpen`.
+            assert_eq!(
+                read_frame(&mut server_reader).unwrap()["method"],
+                "initialized"
+            );
+            let changed = read_frame(&mut server_reader).unwrap();
+            assert_eq!(changed["method"], "workspace/didChangeConfiguration");
+            assert_eq!(
+                changed["params"]["settings"]["rust-analyzer"]["inlayHints"]["typeHints"]["enable"],
+                false
+            );
+            assert_eq!(
+                changed["params"]["settings"]["python"]["analysis"]["typeCheckingMode"],
+                "strict"
+            );
+            assert_eq!(
+                changed["params"]["settings"]["rust-analyzer"]["procMacro"]["enable"],
+                false
+            );
+
+            let opened = read_frame(&mut server_reader).unwrap();
+            assert_eq!(opened["method"], "textDocument/didOpen");
+            assert_eq!(
+                opened["params"]["textDocument"]["uri"],
+                "file:///srv/workspace/src/lib.rs"
+            );
+
+            let shutdown = read_frame(&mut server_reader).unwrap();
+            write_frame(
+                &mut server_writer,
+                &json!({ "jsonrpc": "2.0", "id": shutdown["id"], "result": null }),
+            )
+            .unwrap();
+            assert_eq!(read_frame(&mut server_reader).unwrap()["method"], "exit");
+        });
+
+        let options = ConnectOptions::remote_posix("/srv/workspace", true);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let client = Client::connect(
+            options,
+            Connection::streams(server_to_client, client_to_server),
+            move |event| {
+                if matches!(event, Event::Ready) {
+                    let _ = ready_tx.send(());
+                }
+            },
+        );
+
+        // Wait until `initialize` is on the wire, then enqueue two settings overlays
+        // and a document open while `self.sync` is still `None`.
+        init_seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        client.update_settings(json!({
+            "rust-analyzer": { "inlayHints": { "typeHints": { "enable": false } } }
+        }));
+        client.update_settings(json!({
+            "python": { "analysis": { "typeCheckingMode": "strict" } }
+        }));
+        client.open(
+            Path::new("/srv/workspace/src/lib.rs"),
+            "rust",
+            1,
+            "pub fn answer() -> usize { 42 }\n".into(),
+        );
+        release_init_tx.send(()).unwrap();
+
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        client.shutdown();
+        server_thread.join().unwrap();
     }
 }

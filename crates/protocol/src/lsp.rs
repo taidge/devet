@@ -115,6 +115,7 @@ enum Op {
     WorkspaceDiagnostics(u64, Vec<(PathBuf, String)>),
     Inlay(u64, PathBuf, Value),
     Highlights(u64, PathBuf, usize, usize),
+    UpdateSettings(Value),
     Cancel(u64),
 }
 
@@ -137,11 +138,21 @@ impl Client {
         server: Server,
         notify: impl Fn(Event) + Send + Sync + 'static,
     ) -> Self {
+        let rust = server_is_rust_analyzer(&server);
+        Self::start_with_options(ConnectOptions::local(root, rust), server, notify)
+    }
+
+    /// Launch a local language server process with explicit `ConnectOptions`
+    /// (such as custom `workspace/configuration` settings or full `rust-analyzer` analysis).
+    pub fn start_with_options(
+        options: ConnectOptions,
+        server: Server,
+        notify: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Self {
         let (tx, rx) = apply::Channel::new();
-        let root = root.to_owned();
         let events = tx.clone();
         let dispatcher = thread::spawn(move || {
-            if let Err(reason) = run(&root, server, &notify, events, rx) {
+            if let Err(reason) = run_with_options(options, server, &notify, events, rx) {
                 notify(Event::Stopped(reason));
             }
         });
@@ -250,6 +261,15 @@ impl Client {
     /// and use Event::Reply, independently of interactive completions.
     pub fn highlights(&self, token: u64, path: &Path, line: usize, character: usize) {
         self.post(Op::Highlights(token, path.to_owned(), line, character));
+    }
+    /// Merge updated `workspace/configuration` settings into the live session and
+    /// notify the language server via `workspace/didChangeConfiguration`. If the
+    /// `initialize` handshake is still in flight, the notification is deferred and
+    /// flushed right after `initialized` before replaying queued document operations.
+    pub fn update_settings(&self, settings: Value) {
+        if settings.is_object() && json_size(&settings, 1024 * 1024).is_some() {
+            self.post(Op::UpdateSettings(settings));
+        }
     }
     pub fn cancel(&self, token: u64) {
         self.post(Op::Cancel(token));
@@ -368,8 +388,17 @@ impl Drop for Process {
     }
 }
 
-fn run(
-    root: &Path,
+fn server_is_rust_analyzer(server: &Server) -> bool {
+    server
+        .executable
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.to_ascii_lowercase().contains("rust-analyzer"))
+        || server.args.iter().any(|arg| arg.contains("rust-analyzer"))
+}
+
+fn run_with_options(
+    options: ConnectOptions,
     server: Server,
     notify: &dyn Fn(Event),
     tx: apply::Channel,
@@ -377,7 +406,7 @@ fn run(
 ) -> Result<(), String> {
     let mut cmd = Command::new(&server.executable);
     cmd.args(&server.args)
-        .current_dir(root)
+        .current_dir(&options.root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -391,14 +420,8 @@ fn run(
         .map_err(|e| format!("{}: {e}", server.executable.display()))?;
     let stdout = child.stdout.take().unwrap();
     let stdin = child.stdin.take().unwrap();
-    let rust = server
-        .executable
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.to_ascii_lowercase().contains("rust-analyzer"))
-        || server.args.iter().any(|arg| arg.contains("rust-analyzer"));
     run_connection(
-        ConnectOptions::local(root, rust),
+        options,
         Connection::new(stdout, stdin, Process(child)),
         notify,
         tx,
@@ -474,10 +497,18 @@ fn run_connection(
     let mut session = Session::connected(wire, notify, folder, replies);
     session.uri_flavor = options.uri_flavor;
     session.local_process_id = options.local_process_id;
+    session.apply_settings_overlay(&options.settings);
     // Keep the native or remote workspace path, including any Windows verbatim prefix.
     session.file_operations =
         files::Capabilities::for_root_with_flavor(&options.root, options.uri_flavor);
-    session.initialize(options.rust_analyzer)?;
+    let init_options = options.initialization_options.unwrap_or_else(|| {
+        if options.rust_analyzer {
+            session.settings["rust-analyzer"].clone()
+        } else {
+            Value::Null
+        }
+    });
+    session.initialize_with_options(options.rust_analyzer, init_options)?;
     let started = Instant::now();
     loop {
         if session.sync.is_none() && started.elapsed() > Duration::from_secs(60) {
@@ -542,14 +573,45 @@ fn rust_settings() -> Value {
     })
 }
 
-fn configuration(item: &Value) -> Value {
-    let mut value = json!({ "rust-analyzer": rust_settings() });
+pub fn rust_default_settings() -> Value {
+    rust_settings()
+}
+
+pub(crate) fn merge_json(target: &mut Value, overlay: &Value) {
+    if let (Value::Object(dst), Value::Object(src)) = (&mut *target, overlay) {
+        for (k, v) in src {
+            match dst.get_mut(k) {
+                Some(existing) if existing.is_object() && v.is_object() => merge_json(existing, v),
+                _ => {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    } else if overlay.is_object() {
+        *target = overlay.clone();
+    }
+}
+
+fn default_settings() -> Value {
+    json!({ "rust-analyzer": rust_settings() })
+}
+
+fn configuration_from(settings: &Value, item: &Value) -> Value {
+    let mut current = settings;
     if let Some(section) = item["section"].as_str().filter(|s| !s.is_empty()) {
         for key in section.split('.') {
-            value = value.get_mut(key).map(Value::take).unwrap_or_default();
+            let Some(next) = current.get(key) else {
+                return Value::Null;
+            };
+            current = next;
         }
     }
-    value
+    current.clone()
+}
+
+#[cfg(test)]
+fn configuration(item: &Value) -> Value {
+    configuration_from(&default_settings(), item)
 }
 
 // Keep the provider's order. The two lists have separate budgets and may
@@ -704,6 +766,8 @@ struct Session<'a> {
     folder: Value,
     uri_flavor: UriFlavor,
     local_process_id: bool,
+    settings: Value,
+    pending_settings_notify: bool,
     sync: Option<SyncOptions>,
     file_operations: files::Capabilities,
     queue: Vec<Op>,
@@ -740,6 +804,8 @@ impl<'a> Session<'a> {
             folder,
             uri_flavor: UriFlavor::Host,
             local_process_id: true,
+            settings: default_settings(),
+            pending_settings_notify: false,
             sync: None,
             file_operations: files::Capabilities::default(),
             queue: Vec::new(),
@@ -763,13 +829,35 @@ impl<'a> Session<'a> {
         self.uri_flavor.decode_uri(uri)
     }
 
+    fn apply_settings_overlay(&mut self, overlay: &Value) {
+        if overlay.is_object() {
+            merge_json(&mut self.settings, overlay);
+        }
+    }
+
     fn send(&self, value: Value) -> Result<(), String> {
         self.wire
             .try_send(value)
             .map_err(|e| format!("Language server write queue: {e}"))
     }
 
+    #[cfg(test)]
     fn initialize(&self, rust: bool) -> Result<(), String> {
+        self.initialize_with_options(
+            rust,
+            if rust {
+                self.settings["rust-analyzer"].clone()
+            } else {
+                Value::Null
+            },
+        )
+    }
+
+    fn initialize_with_options(
+        &self,
+        rust: bool,
+        initialization_options: Value,
+    ) -> Result<(), String> {
         let process_id = if self.local_process_id {
             json!(std::process::id())
         } else {
@@ -782,7 +870,7 @@ impl<'a> Session<'a> {
                 "clientInfo": { "name": "Devet", "version": env!("CARGO_PKG_VERSION") },
                 "rootUri": self.folder["uri"],
                 "workspaceFolders": [self.folder],
-                "initializationOptions": if rust { rust_settings() } else { Value::Null },
+                "initializationOptions": initialization_options,
                 "capabilities": {
                     "general": { "positionEncodings": ["utf-16"] },
                     "workspace": {
@@ -1018,6 +1106,21 @@ impl<'a> Session<'a> {
             self.symbols = Some((Instant::now() + Duration::from_millis(200), token, query));
             return Ok(());
         }
+        if let Op::UpdateSettings(overlay) = op {
+            if overlay.is_object() {
+                self.apply_settings_overlay(&overlay);
+                if self.sync.is_some() {
+                    self.pending_settings_notify = false;
+                    self.notice(
+                        "workspace/didChangeConfiguration",
+                        json!({ "settings": self.settings }),
+                    )?;
+                } else {
+                    self.pending_settings_notify = true;
+                }
+            }
+            return Ok(());
+        }
         if let Op::Cancel(token) = op {
             let _ = self.workspace.take_if(|job| job.token == token);
             self.highlights.retain(|_, request| request.token != token);
@@ -1212,6 +1315,7 @@ impl<'a> Session<'a> {
                 self.send_request(token, &method, params, None)?;
             }
             Op::Change(..)
+            | Op::UpdateSettings(_)
             | Op::Cancel(_)
             | Op::Symbols(..)
             | Op::Semantic(..)
@@ -1357,6 +1461,12 @@ impl<'a> Session<'a> {
             }
             self.sync = Some(sync);
             self.notice("initialized", json!({}))?;
+            if std::mem::take(&mut self.pending_settings_notify) {
+                self.notice(
+                    "workspace/didChangeConfiguration",
+                    json!({ "settings": self.settings }),
+                )?;
+            }
             for op in std::mem::take(&mut self.queue) {
                 self.work(op)?;
             }
@@ -1447,7 +1557,14 @@ impl<'a> Session<'a> {
                 }
                 Value::Null
             }
-            "workspace/configuration" => Value::Array(params["items"].as_array().into_iter().flatten().map(configuration).collect()),
+            "workspace/configuration" => Value::Array(
+                params["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|item| configuration_from(&self.settings, item))
+                    .collect(),
+            ),
             "workspace/workspaceFolders" => json!([self.folder]),
             "window/workDoneProgress/create" | "window/showMessageRequest" => Value::Null,
             _ => return self.send(json!({
